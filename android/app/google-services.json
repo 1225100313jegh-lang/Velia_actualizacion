@@ -12,7 +12,20 @@
           "package_name": "com.example.velia"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "49145979058-23achughgo2uqkoq6v8ediukct6a4hri.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.velia",
+            "certificate_hash": "a6fa6924a9874c0b0f3c5e4474f2a6774f2c8805"
+          }
+        },
+        {
+          "client_id": "49145979058-8gu105uf77i863ni12n0edtgm7ru6gbc.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCsUY7kWCBBThFa0QrOtrrXUajwpIWqsEY"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "49145979058-8gu105uf77i863ni12n0edtgm7ru6gbc.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }

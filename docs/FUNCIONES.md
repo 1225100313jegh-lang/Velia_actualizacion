@@ -1,6 +1,4 @@
-# Guía de funciones de Velia
 
-Esta guía resume para qué sirve cada función principal. El código conserva sus nombres actuales; los comentarios junto a las funciones explican su propósito en español sencillo.
 
 ## Inicio de la aplicación
 
