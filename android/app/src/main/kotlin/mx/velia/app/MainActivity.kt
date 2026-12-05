@@ -1,4 +1,4 @@
-package com.example.velia
+package mx.velia.app
 
 import android.Manifest
 import android.content.Intent

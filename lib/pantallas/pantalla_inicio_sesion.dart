@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../servicios/servicio_nube_velia.dart';
 import '../tema/colores.dart';
@@ -44,14 +43,35 @@ class _PantallaInicioSesionState extends State<PantallaInicioSesion> {
       }
       if (!mounted) return;
       Navigator.pushReplacement(context,
-          MaterialPageRoute(builder: (_) => const PantallaPrincipalFirebase()));
-    } on FirebaseAuthException catch (e) {
+          MaterialPageRoute(builder: (_) => const PantallaPrincipalNube()));
+    } on VeliaAuthException catch (e) {
       if (mounted) setState(() => _error = _mensajeAuth(e));
     } catch (e) {
       if (mounted)
         setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _cargando = false);
+    }
+  }
+
+  Future<void> _olvidoContrasena() async {
+    final email = _email.text.trim();
+    if (email.isEmpty) {
+      setState(() => _error =
+          'Escribe tu correo para enviarte el enlace de recuperación.');
+      return;
+    }
+    try {
+      await ServicioNubeVelia.instancia.enviarEnlaceCambioContrasena(email);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  'Si el correo está registrado, recibirás un enlace para cambiar la contraseña.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
     }
   }
 
@@ -66,9 +86,9 @@ class _PantallaInicioSesionState extends State<PantallaInicioSesion> {
       if (!mounted) return;
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const PantallaPrincipalFirebase()),
+        MaterialPageRoute(builder: (_) => const PantallaPrincipalNube()),
       );
-    } on FirebaseAuthException catch (e) {
+    } on VeliaAuthException catch (e) {
       if (mounted) setState(() => _error = _mensajeAuth(e));
     } catch (e) {
       if (mounted) {
@@ -79,7 +99,7 @@ class _PantallaInicioSesionState extends State<PantallaInicioSesion> {
     }
   }
 
-  String _mensajeAuth(FirebaseAuthException e) => switch (e.code) {
+  String _mensajeAuth(VeliaAuthException e) => switch (e.code) {
         'invalid-email' => 'Revisa el correo electrónico.',
         'user-not-found' ||
         'wrong-password' ||
@@ -88,8 +108,9 @@ class _PantallaInicioSesionState extends State<PantallaInicioSesion> {
         'too-many-requests' =>
           'Hubo muchos intentos. Espera un momento e inténtalo de nuevo.',
         'network-request-failed' => 'Revisa la conexión a internet.',
-        'invalid-pin' => e.message ?? 'El PIN no es válido.',
-        _ => e.message ?? 'No se pudo iniciar sesión.',
+        'google-sign-in-failed' => e.message,
+        'invalid-pin' => e.message,
+        _ => e.message,
       };
 
   @override
@@ -102,11 +123,15 @@ class _PantallaInicioSesionState extends State<PantallaInicioSesion> {
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Column(
                   children: [
-                    const CircleAvatar(
+                    CircleAvatar(
                       radius: 48,
                       backgroundColor: colorNaranja,
-                      child:
-                          Icon(Icons.favorite, color: Colors.white, size: 52),
+                      child: Image.asset(
+                        'assets/velia_icon_foreground.png',
+                        width: 72,
+                        height: 72,
+                        fit: BoxFit.contain,
+                      ),
                     ),
                     const SizedBox(height: 14),
                     const Text('Velia',
@@ -177,6 +202,13 @@ class _PantallaInicioSesionState extends State<PantallaInicioSesion> {
                                 ? Icons.visibility
                                 : Icons.visibility_off),
                           ),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: _cargando ? null : _olvidoContrasena,
+                          child: const Text('Olvidé mi contraseña'),
                         ),
                       ),
                     ],

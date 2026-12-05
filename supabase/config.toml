@@ -1,0 +1,4 @@
+project_id = "velia"
+
+[functions.provision-adult]
+verify_jwt = true

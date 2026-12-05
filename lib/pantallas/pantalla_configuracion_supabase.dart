@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import '../tema/colores.dart';
 
-class PantallaConfiguracionFirebase extends StatelessWidget {
-  const PantallaConfiguracionFirebase({super.key, this.error});
+class PantallaConfiguracionSupabase extends StatelessWidget {
+  const PantallaConfiguracionSupabase({super.key, this.error});
   final String? error;
 
   @override
@@ -17,13 +17,12 @@ class PantallaConfiguracionFirebase extends StatelessWidget {
                 children: [
                   const Icon(Icons.cloud_sync, size: 72, color: colorNaranja),
                   const SizedBox(height: 16),
-                  const Text('No se pudo conectar con Firebase',
+                  const Text('Supabase aún no está conectado',
                       textAlign: TextAlign.center,
-                      style:
-                          TextStyle(fontSize: 27, fontWeight: FontWeight.bold)),
+                      style: TextStyle(fontSize: 27, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
                   const Text(
-                    'Verifica que android/app/google-services.json pertenezca a la app com.example.velia y que la conexion a internet este activa.',
+                    'Configura SUPABASE_URL y SUPABASE_PUBLISHABLE_KEY al compilar Velia. Revisa la guía de migración del proyecto.',
                     textAlign: TextAlign.center,
                   ),
                   if (error != null) ...[
@@ -35,11 +34,6 @@ class PantallaConfiguracionFirebase extends StatelessWidget {
                           child: SelectableText(error!)),
                     ),
                   ],
-                  const SizedBox(height: 18),
-                  const Text(
-                    'Auth y Firestore ya estan configurados para Velia. Si acabas de activar un servicio, espera unos minutos y vuelve a abrir la app.',
-                    textAlign: TextAlign.center,
-                  ),
                 ],
               ),
             ),

@@ -86,7 +86,7 @@ class _PantallaAjustesState extends State<PantallaAjustes>
       const SizedBox(height: 24),
       const Text('Privacidad', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
-      const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('Las cuentas y los datos de citas, medicamentos, historial y contactos se guardan localmente en este teléfono. Cliente y familiares comparten la información de este dispositivo. No hay sincronización entre teléfonos ni servidor; las contraseñas locales son solo para demostración.'))),
+      const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('Los perfiles, contactos, rutinas, medicamentos y citas se guardan en Supabase y se comparten con las cuentas vinculadas según sus permisos. Los recordatorios se programan localmente en este dispositivo.'))),
     ]),
   );
 }

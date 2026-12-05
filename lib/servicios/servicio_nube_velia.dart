@@ -1,14 +1,13 @@
-import 'dart:math';
 import 'dart:async';
+import 'dart:math';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../modelos/modelos_velia.dart';
+import '../config/supabase_options.dart';
 import '../datos/frases_bonitas.dart';
+import '../modelos/modelos_velia.dart';
 
 class CuentaVelia {
   const CuentaVelia({
@@ -29,80 +28,102 @@ class CuentaVelia {
   final String parentesco;
   final String? adultoId;
 
-  factory CuentaVelia.fromMap(String uid, Map<String, dynamic> data) =>
-      CuentaVelia(
-        uid: uid,
+  factory CuentaVelia.fromMap(Map<String, dynamic> data) => CuentaVelia(
+        uid: data['id'] as String? ?? '',
         email: data['email'] as String? ?? '',
         rol: data['role'] as String? ?? 'family',
         nombre: data['nombre'] as String? ?? '',
         telefono: data['telefono'] as String? ?? '',
         parentesco: data['parentesco'] as String? ?? '',
-        adultoId: data['adultId'] as String?,
+        adultoId: data['adult_id'] as String?,
       );
+}
+
+class VeliaAuthException implements Exception {
+  const VeliaAuthException(this.code, this.message);
+  final String code;
+  final String message;
+  @override
+  String toString() => message;
 }
 
 class ServicioNubeVelia extends ChangeNotifier {
   ServicioNubeVelia._();
   static final ServicioNubeVelia instancia = ServicioNubeVelia._();
 
-  FirebaseAuth? _auth;
-  FirebaseFirestore? _db;
+  final _google = GoogleSignIn.instance;
+  Future<void>? _inicioGoogle;
+  SupabaseClient get _db => Supabase.instance.client;
+  User? get usuarioAuth => _db.auth.currentUser;
   CuentaVelia? _cuenta;
   PerfilAdulto? _adultoSeleccionado;
   bool _inicializado = false;
+  bool _recuperandoContrasena = false;
   double _escalaTexto = 1.2;
   bool _altoContraste = true;
-  Future<void>? _inicioGoogle;
 
   bool get inicializado => _inicializado;
+  bool get recuperandoContrasena => _recuperandoContrasena;
   double get escalaTexto => _escalaTexto;
   bool get altoContraste => _altoContraste;
-  User? get usuarioAuth => _auth?.currentUser;
   CuentaVelia? get cuenta => _cuenta;
   PerfilAdulto? get adultoSeleccionado => _adultoSeleccionado;
   bool get esAdmin => _cuenta?.rol == 'admin';
-  bool get tieneGoogleVinculado => _auth?.currentUser?.providerData
-          .any((proveedor) => proveedor.providerId == 'google.com') ??
+  bool get tieneGoogleVinculado =>
+      usuarioAuth?.identities
+          ?.any((identity) => identity.provider == 'google') ??
       false;
   bool get esFamiliarPrincipal =>
       _cuenta?.rol == 'family' && _adultoSeleccionado?.ownerUid == _cuenta?.uid;
-  FirebaseFirestore get _firestore => _db!;
-  FirebaseAuth get _firebaseAuth => _auth!;
 
-  /// Comprueba si la cuenta actual puede modificar el perfil del adulto.
   Future<bool> puedeEditarAdulto(String id) async {
     if (esAdmin) return true;
     final adulto = await obtenerAdulto(id);
     return _cuenta?.rol == 'family' && adulto?.ownerUid == _cuenta?.uid;
   }
 
-  /// Conecta Firebase y recupera la sesión guardada en el dispositivo.
   Future<void> inicializar() async {
-    _auth = FirebaseAuth.instance;
-    _db = FirebaseFirestore.instance;
-    _db!.settings = const Settings(persistenceEnabled: true);
     _inicializado = true;
+    _db.auth.onAuthStateChange.listen((state) {
+      if (state.event == AuthChangeEvent.passwordRecovery) {
+        _recuperandoContrasena = true;
+        notifyListeners();
+      }
+    });
     await cargarCuentaActual();
   }
 
-  /// Carga la cuenta y el perfil adulto asociados a la sesión actual.
+  Future<void> enviarEnlaceCambioContrasena(String email) async {
+    await _db.auth.resetPasswordForEmail(
+      email.trim().toLowerCase(),
+      redirectTo: 'velia://reset-password',
+    );
+  }
+
+  Future<void> actualizarContrasena(String password) async {
+    await _db.auth.updateUser(UserAttributes(password: password));
+    _recuperandoContrasena = false;
+    await cargarCuentaActual();
+    notifyListeners();
+  }
+
   Future<CuentaVelia?> cargarCuentaActual() async {
-    final uid = usuarioAuth?.uid;
+    final uid = usuarioAuth?.id;
     if (uid == null) {
       _cuenta = null;
       _adultoSeleccionado = null;
       notifyListeners();
       return null;
     }
-    final snapshot = await _firestore.collection('users').doc(uid).get();
-    if (!snapshot.exists) {
-      await _firebaseAuth.signOut();
+    final data =
+        await _db.from('profiles').select().eq('id', uid).maybeSingle();
+    if (data == null) {
       _cuenta = null;
       _adultoSeleccionado = null;
       notifyListeners();
       return null;
     }
-    _cuenta = CuentaVelia.fromMap(uid, snapshot.data()!);
+    _cuenta = CuentaVelia.fromMap(data);
     if (_cuenta!.rol == 'adult') {
       final id = _cuenta!.adultoId;
       _adultoSeleccionado = id == null ? null : await obtenerAdulto(id);
@@ -110,13 +131,13 @@ class ServicioNubeVelia extends ChangeNotifier {
       final adultos = await listarAdultosDeCuenta(uid);
       _adultoSeleccionado = adultos.isEmpty ? null : adultos.first;
     }
-    if (_adultoSeleccionado != null)
+    if (_adultoSeleccionado != null) {
       await _cargarAccesibilidadLocal(_adultoSeleccionado!.id);
+    }
     notifyListeners();
     return _cuenta;
   }
 
-  /// Registra una cuenta familiar y guarda sus datos básicos.
   Future<CuentaVelia> registrarFamiliar({
     required String email,
     required String contrasena,
@@ -125,52 +146,33 @@ class ServicioNubeVelia extends ChangeNotifier {
     String parentesco = '',
     String? codigoInvitacion,
   }) async {
-    final credencial = await _firebaseAuth.createUserWithEmailAndPassword(
-      email: email.trim().toLowerCase(),
+    final normalizedEmail = email.trim().toLowerCase();
+    final response = await _db.auth.signUp(
+      email: normalizedEmail,
       password: contrasena,
+      data: {'nombre': nombre.trim()},
     );
-    final uid = credencial.user!.uid;
-    final datos = {
+    final user = response.user;
+    if (user == null) {
+      throw const VeliaAuthException(
+          'signup-failed', 'No se pudo crear la cuenta.');
+    }
+    if (response.session == null) {
+      throw const VeliaAuthException(
+        'email-confirmation-required',
+        'Supabase envió un correo de confirmación. Confírmalo y vuelve a iniciar sesión.',
+      );
+    }
+    final row = {
+      'id': user.id,
+      'email': normalizedEmail,
       'role': 'family',
-      'email': email.trim().toLowerCase(),
       'nombre': nombre.trim(),
       'telefono': telefono.trim(),
       'parentesco': parentesco.trim(),
-      'createdAt': FieldValue.serverTimestamp(),
     };
-    await _firestore.collection('users').doc(uid).set(datos);
-    _cuenta = CuentaVelia.fromMap(uid, datos);
-    if (codigoInvitacion != null && codigoInvitacion.trim().isNotEmpty) {
-      await aceptarInvitacion(codigoInvitacion.trim());
-    }
-    notifyListeners();
-    return _cuenta!;
-  }
-
-  /// Crea una cuenta familiar con Google y guarda sus datos básicos.
-  Future<CuentaVelia> registrarFamiliarConGoogle({
-    String telefono = '',
-    String parentesco = '',
-    String? codigoInvitacion,
-  }) async {
-    final credencial = await _autenticarConGoogle();
-    final usuario = credencial.user!;
-    final referencia = _firestore.collection('users').doc(usuario.uid);
-    final existente = await referencia.get();
-    if (existente.exists) {
-      await _firebaseAuth.signOut();
-      throw StateError('Esta cuenta de Google ya está registrada. Inicia sesión.');
-    }
-    final datos = {
-      'role': 'family',
-      'email': usuario.email ?? '',
-      'nombre': usuario.displayName ?? '',
-      'telefono': telefono.trim(),
-      'parentesco': parentesco.trim(),
-      'createdAt': FieldValue.serverTimestamp(),
-    };
-    await referencia.set(datos);
-    _cuenta = CuentaVelia.fromMap(usuario.uid, datos);
+    await _db.from('profiles').upsert(row);
+    _cuenta = CuentaVelia.fromMap(row);
     _adultoSeleccionado = null;
     if (codigoInvitacion != null && codigoInvitacion.trim().isNotEmpty) {
       await aceptarInvitacion(codigoInvitacion.trim());
@@ -179,112 +181,159 @@ class ServicioNubeVelia extends ChangeNotifier {
     return _cuenta!;
   }
 
-  /// Abre una cuenta familiar existente con Google.
-  Future<CuentaVelia> iniciarSesionGoogle() async {
-    final credencial = await _autenticarConGoogle();
-    final usuario = credencial.user!;
-    final documento = await _firestore.collection('users').doc(usuario.uid).get();
-    if (!documento.exists) {
-      await _firebaseAuth.signOut();
-      throw StateError('No hay una cuenta Velia registrada con este Google.');
+  Future<CuentaVelia> registrarFamiliarConGoogle({
+    String telefono = '',
+    String parentesco = '',
+    String? codigoInvitacion,
+  }) async {
+    final user = await _autenticarConGoogle();
+    final existing =
+        await _db.from('profiles').select('id').eq('id', user.id).maybeSingle();
+    if (existing != null) {
+      throw const VeliaAuthException('account-exists',
+          'Esta cuenta de Google ya está registrada. Inicia sesión.');
     }
-    final cuenta = await cargarCuentaActual();
-    if (cuenta == null || (cuenta.rol != 'family' && cuenta.rol != 'admin')) {
-      await _firebaseAuth.signOut();
-      _cuenta = null;
-      _adultoSeleccionado = null;
-      throw StateError('Esta cuenta no corresponde a un familiar.');
+    final row = {
+      'id': user.id,
+      'email': user.email ?? '',
+      'role': 'family',
+      'nombre':
+          user.userMetadata?['full_name'] ?? user.userMetadata?['name'] ?? '',
+      'telefono': telefono.trim(),
+      'parentesco': parentesco.trim(),
+    };
+    await _db.from('profiles').insert(row);
+    _cuenta = CuentaVelia.fromMap(row);
+    _adultoSeleccionado = null;
+    if (codigoInvitacion != null && codigoInvitacion.trim().isNotEmpty) {
+      await aceptarInvitacion(codigoInvitacion.trim());
     }
-    return cuenta;
+    notifyListeners();
+    return _cuenta!;
   }
 
-  /// Vincula Google a la cuenta familiar que ya inició sesión.
+  Future<CuentaVelia> iniciarSesionGoogle() async {
+    await _autenticarConGoogle();
+    final account = await cargarCuentaActual();
+    if (account == null ||
+        (account.rol != 'family' && account.rol != 'admin')) {
+      await _db.auth.signOut();
+      throw const VeliaAuthException('unknown-account',
+          'No hay una cuenta familiar de Velia registrada con este Google.');
+    }
+    return account;
+  }
+
   Future<void> vincularGoogleActual() async {
-    final usuario = usuarioAuth;
-    if (usuario == null || _cuenta?.rol != 'family') {
-      throw StateError('Inicia sesión con una cuenta familiar primero.');
+    if (_cuenta?.rol != 'family') {
+      throw const VeliaAuthException(
+          'wrong-role', 'Inicia sesión con una cuenta familiar primero.');
     }
-    if (kIsWeb) {
-      await usuario.linkWithPopup(GoogleAuthProvider());
-    } else {
-      _inicioGoogle ??= GoogleSignIn.instance.initialize();
-      await _inicioGoogle;
-      final cuentaGoogle = await GoogleSignIn.instance.authenticate();
-      final token = cuentaGoogle.authentication.idToken;
-      if (token == null) {
-        throw StateError('Google no devolvió el token de acceso.');
-      }
-      await usuario.linkWithCredential(
-        GoogleAuthProvider.credential(idToken: token),
-      );
-    }
+    final (idToken, accessToken) = await _googleTokens();
+    await _db.auth.linkIdentityWithIdToken(
+      provider: OAuthProvider.google,
+      idToken: idToken,
+      accessToken: accessToken,
+    );
     notifyListeners();
   }
 
-  Future<UserCredential> _autenticarConGoogle() async {
-    if (kIsWeb) {
-      return _firebaseAuth.signInWithPopup(GoogleAuthProvider());
-    }
-    _inicioGoogle ??= GoogleSignIn.instance.initialize();
-    await _inicioGoogle;
-    final cuentaGoogle = await GoogleSignIn.instance.authenticate();
-    final token = cuentaGoogle.authentication.idToken;
-    if (token == null) {
-      throw StateError('Google no devolvió el token de acceso.');
-    }
-    return _firebaseAuth.signInWithCredential(
-      GoogleAuthProvider.credential(idToken: token),
+  Future<User> _autenticarConGoogle() async {
+    final (idToken, accessToken) = await _googleTokens();
+    await _db.auth.signInWithIdToken(
+      provider: OAuthProvider.google,
+      idToken: idToken,
+      accessToken: accessToken,
     );
+    final user = usuarioAuth;
+    if (user == null)
+      throw const VeliaAuthException(
+          'google-failed', 'Google no inició la sesión.');
+    return user;
   }
 
-  Future<CuentaVelia> iniciarSesionFamiliar(
-      {required String email, required String contrasena}) async {
-    await _firebaseAuth.signInWithEmailAndPassword(
+  Future<(String, String)> _googleTokens() async {
+    const webClientId = SupabaseOptionsVelia.googleWebClientId;
+    if (webClientId.isEmpty && !kIsWeb) {
+      throw const VeliaAuthException('missing-google-client',
+          'Falta configurar GOOGLE_WEB_CLIENT_ID al compilar la app.');
+    }
+    if (kIsWeb) {
+      await _db.auth.signInWithOAuth(OAuthProvider.google);
+      throw const VeliaAuthException(
+          'oauth-redirect', 'Completa el acceso desde la ventana de Google.');
+    }
+    try {
+      _inicioGoogle ??= _google.initialize(serverClientId: webClientId);
+      await _inicioGoogle;
+      final account = await _google.authenticate();
+      const scopes = ['email', 'profile'];
+      final authorization =
+          await account.authorizationClient.authorizationForScopes(scopes) ??
+              await account.authorizationClient.authorizeScopes(scopes);
+      final idToken = account.authentication.idToken;
+      if (idToken == null) {
+        throw const VeliaAuthException(
+            'missing-id-token', 'Google no devolvió el token de acceso.');
+      }
+      return (idToken, authorization.accessToken);
+    } on GoogleSignInException catch (error) {
+      throw VeliaAuthException(
+        'google-sign-in-failed',
+        'Google no pudo completar el acceso. Si elegiste una cuenta, verifica '
+            'que OAuth tenga registrado mx.velia.app, la SHA-1 de firma actual '
+            'y el Client ID web de Velia. (${error.code})',
+      );
+    }
+  }
+
+  Future<CuentaVelia> iniciarSesionFamiliar({
+    required String email,
+    required String contrasena,
+  }) async {
+    await _db.auth.signInWithPassword(
       email: email.trim().toLowerCase(),
       password: contrasena,
     );
-    final cuenta = await cargarCuentaActual();
-    if (cuenta == null || (cuenta.rol != 'family' && cuenta.rol != 'admin')) {
-      await _firebaseAuth.signOut();
-      throw FirebaseAuthException(
-          code: 'wrong-role',
-          message: 'Esta cuenta no corresponde al familiar.');
+    final account = await cargarCuentaActual();
+    if (account == null ||
+        (account.rol != 'family' && account.rol != 'admin')) {
+      await _db.auth.signOut();
+      throw const VeliaAuthException(
+          'wrong-role', 'Esta cuenta no corresponde al familiar.');
     }
-    return cuenta;
+    return account;
   }
 
-  /// Inicia sesión del adulto con su PIN único.
   Future<CuentaVelia> iniciarSesionAdulto(String pin) async {
     if (!RegExp(r'^\d{6}$').hasMatch(pin)) {
-      throw FirebaseAuthException(
-          code: 'invalid-pin', message: 'El PIN debe tener 6 dígitos.');
+      throw const VeliaAuthException(
+          'invalid-pin', 'El PIN debe tener 6 dígitos.');
     }
-    await _firebaseAuth.signInWithEmailAndPassword(
-      email: _correoInternoAdulto(pin),
-      password: pin,
-    );
-    final cuenta = await cargarCuentaActual();
-    if (cuenta == null ||
-        cuenta.rol != 'adult' ||
+    await _db.auth
+        .signInWithPassword(email: _correoInternoAdulto(pin), password: pin);
+    final account = await cargarCuentaActual();
+    if (account == null ||
+        account.rol != 'adult' ||
         _adultoSeleccionado == null) {
-      await _firebaseAuth.signOut();
-      throw FirebaseAuthException(
-          code: 'invalid-pin', message: 'No se encontró el perfil de adulto.');
+      await _db.auth.signOut();
+      throw const VeliaAuthException(
+          'invalid-pin', 'No se encontró el perfil de adulto.');
     }
-    if (_adultoSeleccionado!.adultUid != cuenta.uid ||
+    if (_adultoSeleccionado!.adultUid != account.uid ||
         _adultoSeleccionado!.estado != 'active') {
-      await _firebaseAuth.signOut();
+      await _db.auth.signOut();
       _cuenta = null;
       _adultoSeleccionado = null;
-      throw FirebaseAuthException(
-          code: 'invalid-pin', message: 'El PIN ya no está activo.');
+      throw const VeliaAuthException(
+          'invalid-pin', 'El PIN ya no está activo.');
     }
-    return cuenta;
+    return account;
   }
 
-  /// Crea el perfil del adulto y su cuenta de acceso con PIN.
   Future<PerfilAdulto> crearAdulto({
     required String nombre,
+    required Map<String, dynamic> consentimientoDatosSalud,
     DateTime? fechaNacimiento,
     List<String> padecimientos = const [],
     List<String> alergias = const [],
@@ -295,569 +344,463 @@ class ServicioNubeVelia extends ChangeNotifier {
       throw StateError(
           'Inicia sesión con una cuenta familiar para agregar un adulto.');
     }
-    final adultoRef = _firestore.collection('adults').doc();
-    final pinCredencial = await _crearCuentaAuthAdulto(adultoRef.id);
-    final perfil = PerfilAdulto(
-      id: adultoRef.id,
-      nombre: nombre.trim(),
-      fechaNacimiento: fechaNacimiento,
-      padecimientos: padecimientos,
-      alergias: alergias,
-      contactos: contactos,
-      ownerUid: principal.uid,
-      adultUid: pinCredencial.uid,
-    );
-    final batch = _firestore.batch();
-    batch.set(
-        adultoRef,
-        perfil.toMap(
-          ownerUid: principal.uid,
-          adultUid: pinCredencial.uid,
-        ));
-    batch.set(_firestore.collection('users').doc(pinCredencial.uid), {
-      'role': 'adult',
+    final result = await _db.functions.invoke('provision-adult', body: {
+      'action': 'create',
       'nombre': nombre.trim(),
-      'adultId': adultoRef.id,
-      'createdAt': FieldValue.serverTimestamp(),
+      'consentimientoDatosSalud': consentimientoDatosSalud,
+      'fechaNacimiento': fechaNacimiento?.toIso8601String(),
+      'padecimientos': padecimientos,
+      'alergias': alergias,
+      'contactos': contactos.map((c) => c.toMap()).toList(),
+      'phrases': frasesBonitasVelia,
     });
-    batch.set(adultoRef.collection('private').doc('credentials'), {
-      'pin': pinCredencial.pin,
-      'loginEmail': _correoInternoAdulto(pinCredencial.pin),
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-    batch.set(
-      _firestore
-          .collection('users')
-          .doc(principal.uid)
-          .collection('adultLinks')
-          .doc(adultoRef.id),
-      {'adultId': adultoRef.id, 'role': 'owner', 'inviteId': null},
+    final data = Map<String, dynamic>.from(result.data as Map);
+    final recibido = PerfilAdulto.fromMap(
+        data['id'] as String, data['profile'] as Map<String, dynamic>);
+    final perfil = PerfilAdulto(
+      id: recibido.id,
+      nombre: recibido.nombre,
+      fechaNacimiento: recibido.fechaNacimiento,
+      padecimientos: recibido.padecimientos,
+      alergias: recibido.alergias,
+      contactos: recibido.contactos,
+      estado: recibido.estado,
+      ownerUid: recibido.ownerUid,
+      adultUid: recibido.adultUid,
+      consentimientoDatosSalud:
+          recibido.consentimientoDatosSalud ?? consentimientoDatosSalud,
     );
-    batch.set(adultoRef.collection('members').doc(principal.uid), {
-      'uid': principal.uid,
-      'role': 'owner',
-      'nombre': principal.nombre,
-      'email': principal.email,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-    for (var i = 0; i < frasesBonitasVelia.length; i++) {
-      batch.set(
-          adultoRef.collection('phrases').doc(i.toString().padLeft(3, '0')), {
-        'texto': frasesBonitasVelia[i],
-      });
+    if (!perfil.tieneConsentimientoDatosSalud) {
+      throw StateError(
+          'No se pudo guardar el consentimiento del perfil. Inténtalo de nuevo.');
     }
-    await batch.commit();
+    await _db.from('adults').update({
+      'profile':
+          perfil.toMap(ownerUid: perfil.ownerUid, adultUid: perfil.adultUid),
+    }).eq('id', perfil.id);
     _adultoSeleccionado = perfil;
     notifyListeners();
     return perfil;
   }
 
-  Future<({String pin, String uid})> _crearCuentaAuthAdulto(
-      String adultId) async {
-    final secondary = await Firebase.initializeApp(
-      name: 'velia-adult-${adultId.substring(0, 8)}',
-      options: Firebase.app().options,
-    );
-    final secondaryAuth = FirebaseAuth.instanceFor(app: secondary);
-    try {
-      for (var intento = 0; intento < 8; intento++) {
-        final pin = _generarPin();
-        try {
-          final user = await secondaryAuth.createUserWithEmailAndPassword(
-            email: _correoInternoAdulto(pin),
-            password: pin,
-          );
-          return (pin: pin, uid: user.user!.uid);
-        } on FirebaseAuthException catch (error) {
-          if (error.code != 'email-already-in-use') rethrow;
-        }
-      }
-      throw StateError('No se pudo generar un PIN único. Inténtalo de nuevo.');
-    } finally {
-      await secondaryAuth.signOut();
-      await secondary.delete();
-    }
-  }
-
-  /// Devuelve el PIN del adulto al familiar principal.
   Future<String> consultarPin(String adultoId) async {
-    final cuenta = _cuenta;
-    if (cuenta == null) throw StateError('Inicia sesión primero.');
-    final snapshot = await _firestore
-        .collection('adults')
-        .doc(adultoId)
-        .collection('private')
-        .doc('credentials')
-        .get();
-    final pin = snapshot.data()?['pin'] as String?;
+    final data = await _getData(adultoId, 'private', 'credentials');
+    final pin = data?['pin'] as String?;
     if (pin == null) throw StateError('El PIN no está disponible.');
     return pin;
   }
 
-  /// Genera y guarda un PIN nuevo para el adulto.
   Future<String> restablecerPin(String adultoId) async {
-    final cuenta = _cuenta;
-    if (cuenta == null) throw StateError('Inicia sesión primero.');
-    final adulto = await obtenerAdulto(adultoId);
-    if (adulto == null || (adulto.ownerUid != cuenta.uid && !esAdmin)) {
-      throw StateError('Solo el familiar principal puede renovar el PIN.');
-    }
-    final nueva = await _crearCuentaAuthAdulto(adultoId);
-    final batch = _firestore.batch();
-    batch.update(_firestore.collection('adults').doc(adultoId), {
-      'adultUid': nueva.uid,
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-    batch.set(_firestore.collection('users').doc(nueva.uid), {
-      'role': 'adult',
-      'nombre': adulto.nombre,
+    final result = await _db.functions.invoke('provision-adult', body: {
+      'action': 'reset-pin',
       'adultId': adultoId,
-      'createdAt': FieldValue.serverTimestamp(),
     });
-    batch.set(
-        _firestore
-            .collection('adults')
-            .doc(adultoId)
-            .collection('private')
-            .doc('credentials'),
-        {
-          'pin': nueva.pin,
-          'loginEmail': _correoInternoAdulto(nueva.pin),
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-    await batch.commit();
-    return nueva.pin;
+    final data = Map<String, dynamic>.from(result.data as Map);
+    return data['pin'] as String;
   }
 
-  /// Lista los perfiles adultos asociados a una cuenta familiar.
   Future<List<PerfilAdulto>> listarAdultosDeCuenta(String uid) async {
-    final links = await _firestore
-        .collection('users')
-        .doc(uid)
-        .collection('adultLinks')
-        .get();
+    final links =
+        await _db.from('adult_links').select('adult_id').eq('user_id', uid);
     final results = <PerfilAdulto>[];
-    for (final link in links.docs) {
-      final adulto = await obtenerAdulto(link.id);
-      if (adulto != null && adulto.estado == 'active') results.add(adulto);
+    for (final row in links) {
+      final adult = await obtenerAdulto(row['adult_id'] as String);
+      if (adult != null && adult.estado == 'active') results.add(adult);
     }
     results.sort((a, b) => a.nombre.compareTo(b.nombre));
     return results;
   }
 
-  /// Lista los perfiles adultos disponibles para administración.
   Future<List<PerfilAdulto>> listarTodosLosAdultos() async {
     if (!esAdmin) throw StateError('Acceso solo para administración.');
-    final docs = await _firestore.collection('adults').get();
-    return docs.docs.map(PerfilAdulto.fromDocument).toList();
+    final rows = await _db.from('adults').select();
+    return rows.map((row) => _adultFromRow(row)).toList();
   }
 
-  /// Busca un perfil adulto por su identificador.
   Future<PerfilAdulto?> obtenerAdulto(String id) async {
-    final doc = await _firestore.collection('adults').doc(id).get();
-    if (!doc.exists) return null;
-    return PerfilAdulto.fromDocument(doc);
+    final row = await _db.from('adults').select().eq('id', id).maybeSingle();
+    return row == null ? null : _adultFromRow(row);
   }
 
-  /// Define qué perfil adulto se mostrará en la sesión familiar.
+  PerfilAdulto _adultFromRow(Map<String, dynamic> row) {
+    final data = Map<String, dynamic>.from(row['profile'] as Map? ?? const {});
+    data.addAll({
+      'ownerUid': row['owner_uid'],
+      'adultUid': row['adult_uid'],
+      'status': row['status'],
+    });
+    return PerfilAdulto.fromMap(row['id'] as String, data);
+  }
+
   Future<void> seleccionarAdulto(String id) async {
-    final perfil = await obtenerAdulto(id);
-    if (perfil == null) throw StateError('No se encontró el perfil.');
-    _adultoSeleccionado = perfil;
+    final profile = await obtenerAdulto(id);
+    if (profile == null) throw StateError('No se encontró el perfil.');
+    _adultoSeleccionado = profile;
     await _cargarAccesibilidadLocal(id);
     notifyListeners();
   }
 
-  /// Crea un código para invitar a otro familiar con acceso de consulta.
   Future<String> crearInvitacion(String adultoId) async {
     if (!await puedeEditarAdulto(adultoId)) {
       throw StateError('Solo el familiar principal puede invitar a otros.');
     }
     final code = _generarToken();
-    await _firestore.collection('invitations').doc(code).set({
-      'adultId': adultoId,
-      'ownerUid': _cuenta!.uid,
-      'createdAt': FieldValue.serverTimestamp(),
-      'expiresAt':
-          Timestamp.fromDate(DateTime.now().add(const Duration(hours: 24))),
-      'redeemedBy': null,
-      'redeemedAt': null,
+    await _db.from('invitations').insert({
+      'code': code,
+      'adult_id': adultoId,
+      'owner_uid': _cuenta!.uid,
+      'expires_at': DateTime.now()
+          .add(const Duration(hours: 24))
+          .toUtc()
+          .toIso8601String(),
     });
     return code;
   }
 
-  /// Acepta el código y vincula al familiar invitado con el adulto.
   Future<void> aceptarInvitacion(String code) async {
-    final uid = usuarioAuth?.uid;
-    if (uid == null || _cuenta?.rol != 'family') {
+    if (usuarioAuth == null || _cuenta?.rol != 'family') {
       throw StateError(
           'Inicia sesión con la cuenta familiar que recibirá la invitación.');
     }
-    final inviteRef = _firestore.collection('invitations').doc(code);
-    await _firestore.runTransaction((tx) async {
-      final invite = await tx.get(inviteRef);
-      final data = invite.data();
-      if (data == null || data['redeemedBy'] != null) {
-        throw StateError('El código ya se usó o no existe.');
-      }
-      final expiry = (data['expiresAt'] as Timestamp).toDate();
-      if (DateTime.now().isAfter(expiry)) throw StateError('El código venció.');
-      final adultId = data['adultId'] as String;
-      tx.update(inviteRef, {
-        'redeemedBy': uid,
-        'redeemedAt': FieldValue.serverTimestamp(),
-      });
-      tx.set(
-          _firestore
-              .collection('users')
-              .doc(uid)
-              .collection('adultLinks')
-              .doc(adultId),
-          {
-            'adultId': adultId,
-            'role': 'viewer',
-            'inviteId': code,
-          });
-      tx.set(
-          _firestore
-              .collection('adults')
-              .doc(adultId)
-              .collection('members')
-              .doc(uid),
-          {
-            'uid': uid,
-            'role': 'viewer',
-            'nombre': _cuenta!.nombre,
-            'email': _cuenta!.email,
-            'inviteId': code,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-    });
+    await _db.rpc('redeem_velia_invitation', params: {'p_code': code});
     await cargarCuentaActual();
   }
 
   Future<void> desvincularFamiliar(String adultoId, String familiarUid) async {
-    final adulto = await obtenerAdulto(adultoId);
-    if (!esAdmin && (adulto == null || adulto.ownerUid != _cuenta?.uid)) {
+    final adult = await obtenerAdulto(adultoId);
+    if (!esAdmin && (adult == null || adult.ownerUid != _cuenta?.uid)) {
       throw StateError('Solo el familiar principal puede quitar accesos.');
     }
-    final batch = _firestore.batch();
-    batch.delete(_firestore
-        .collection('users')
-        .doc(familiarUid)
-        .collection('adultLinks')
-        .doc(adultoId));
-    batch.delete(_firestore
-        .collection('adults')
-        .doc(adultoId)
-        .collection('members')
-        .doc(familiarUid));
-    await batch.commit();
+    await _db
+        .from('adult_links')
+        .delete()
+        .eq('user_id', familiarUid)
+        .eq('adult_id', adultoId);
+    await _deleteData(adultoId, 'members', familiarUid);
   }
 
   Future<List<Map<String, dynamic>>> listarFamiliaresVinculados(
       String adultoId) async {
-    final adulto = await obtenerAdulto(adultoId);
-    if (!esAdmin && (adulto == null || adulto.ownerUid != _cuenta?.uid)) {
+    final adult = await obtenerAdulto(adultoId);
+    if (!esAdmin && (adult == null || adult.ownerUid != _cuenta?.uid)) {
       throw StateError('Solo el familiar principal puede administrar accesos.');
     }
-    final docs = await _subcoleccion(adultoId, 'members').get();
-    return docs.docs.map((d) => {'uid': d.id, ...d.data()}).toList();
+    final rows = await _readData(adultoId, 'members');
+    return rows
+        .map(
+            (row) => {'uid': row['id'], ...row['data'] as Map<String, dynamic>})
+        .toList();
   }
 
-  /// Guarda los cambios del perfil adulto en Firestore.
   Future<void> guardarAdulto(PerfilAdulto perfil) async {
     if (!await puedeEditarAdulto(perfil.id)) {
       throw StateError('Solo el familiar principal puede editar este perfil.');
     }
-    await _firestore.collection('adults').doc(perfil.id).update({
-      'nombre': perfil.nombre,
-      'fechaNacimiento': perfil.fechaNacimiento == null
-          ? null
-          : Timestamp.fromDate(perfil.fechaNacimiento!),
-      'padecimientos': perfil.padecimientos,
-      'alergias': perfil.alergias,
-      'contactos': perfil.contactos.map((c) => c.toMap()).toList(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
+    await _db.from('adults').update({
+      'profile':
+          perfil.toMap(ownerUid: perfil.ownerUid, adultUid: perfil.adultUid)
+    }).eq('id', perfil.id);
     _adultoSeleccionado = perfil;
     notifyListeners();
   }
 
-  /// Desactiva y archiva el perfil adulto.
   Future<void> archivarAdulto(String adultoId) async {
     if (!esAdmin) throw StateError('Acceso solo para administración.');
-    await _firestore.collection('adults').doc(adultoId).update({
+    await _db.from('adults').update({
       'status': 'archived',
-      'archivedAt': FieldValue.serverTimestamp(),
-    });
+      'archived_at': DateTime.now().toUtc().toIso8601String()
+    }).eq('id', adultoId);
   }
 
-  /// Reactiva un perfil adulto archivado.
+  Future<void> _exigirConsentimientoDatosSalud(String adultoId) async {
+    final perfil = await obtenerAdulto(adultoId);
+    if (perfil == null || !perfil.tieneConsentimientoDatosSalud) {
+      throw StateError(
+        'Antes de registrar datos de salud, el familiar responsable debe editar el perfil del adulto y aceptar el consentimiento expreso.',
+      );
+    }
+  }
+
   Future<void> restaurarAdulto(String adultoId) async {
     if (!esAdmin) throw StateError('Acceso solo para administración.');
-    await _firestore.collection('adults').doc(adultoId).update({
-      'status': 'active',
-      'archivedAt': FieldValue.delete(),
-      'updatedAt': FieldValue.serverTimestamp(),
+    await _db
+        .from('adults')
+        .update({'status': 'active', 'archived_at': null}).eq('id', adultoId);
+  }
+
+  Future<List<Map<String, dynamic>>> _readData(
+      String adultId, String collection) async {
+    final rows = await _db
+        .from('adult_data')
+        .select('item_id,data')
+        .eq('adult_id', adultId)
+        .eq('collection', collection);
+    return rows
+        .map((row) => {
+              'id': row['item_id'],
+              'data': Map<String, dynamic>.from(row['data'] as Map? ?? const {})
+            })
+        .toList();
+  }
+
+  Future<Map<String, dynamic>?> _getData(
+      String adultId, String collection, String id) async {
+    final row = await _db
+        .from('adult_data')
+        .select('data')
+        .eq('adult_id', adultId)
+        .eq('collection', collection)
+        .eq('item_id', id)
+        .maybeSingle();
+    return row == null
+        ? null
+        : Map<String, dynamic>.from(row['data'] as Map? ?? const {});
+  }
+
+  Future<void> _putData(String adultId, String collection, String id,
+      Map<String, dynamic> data) async {
+    await _db.from('adult_data').upsert({
+      'adult_id': adultId,
+      'collection': collection,
+      'item_id': id,
+      'data': data,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    }, onConflict: 'adult_id,collection,item_id');
+  }
+
+  Future<void> _insertData(String adultId, String collection, String id,
+      Map<String, dynamic> data) async {
+    await _db.from('adult_data').insert({
+      'adult_id': adultId,
+      'collection': collection,
+      'item_id': id,
+      'data': data
     });
   }
 
-  CollectionReference<Map<String, dynamic>> _subcoleccion(
-          String adultoId, String nombre) =>
-      _firestore.collection('adults').doc(adultoId).collection(nombre);
-
-  /// Lee la rutina y los medicamentos guardados para el adulto.
-  Future<List<ElementoRutina>> listarRutina(String adultoId) async {
-    final docs = await _subcoleccion(adultoId, 'routine').get();
-    return docs.docs.map(ElementoRutina.fromDocument).toList()
-      ..sort((a, b) => a.nombre.compareTo(b.nombre));
+  Future<void> _deleteData(String adultId, String collection, String id) async {
+    await _db
+        .from('adult_data')
+        .delete()
+        .eq('adult_id', adultId)
+        .eq('collection', collection)
+        .eq('item_id', id);
   }
 
-  /// Escucha cambios de rutina y medicamentos en tiempo real.
-  Stream<List<ElementoRutina>> escucharRutina(String adultoId) =>
-      _subcoleccion(adultoId, 'routine').snapshots().map((snapshot) =>
-          snapshot.docs.map(ElementoRutina.fromDocument).toList()
-            ..sort((a, b) => a.nombre.compareTo(b.nombre)));
+  Stream<List<Map<String, dynamic>>> _watchData(
+      String adultId, String collection) {
+    late StreamController<List<Map<String, dynamic>>> controller;
+    late RealtimeChannel channel;
+    Future<void> reload() async {
+      try {
+        controller.add(await _readData(adultId, collection));
+      } catch (error, stack) {
+        controller.addError(error, stack);
+      }
+    }
 
-  /// Crea o actualiza una actividad de la rutina.
+    controller = StreamController<List<Map<String, dynamic>>>(onListen: () {
+      channel = _db.channel(
+          'adult-data-$adultId-$collection-${_generarToken().substring(0, 6)}')
+        ..onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'adult_data',
+          filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'adult_id',
+              value: adultId),
+          callback: (_) => reload(),
+        )
+        ..subscribe();
+      reload();
+    }, onCancel: () async {
+      await channel.unsubscribe();
+      await _db.removeChannel(channel);
+    });
+    return controller.stream;
+  }
+
+  Future<List<ElementoRutina>> listarRutina(String adultoId) async =>
+      (await _readData(adultoId, 'routine'))
+          .map((row) => ElementoRutina.fromMap(
+              row['id'] as String, row['data'] as Map<String, dynamic>))
+          .toList()
+        ..sort((a, b) => a.nombre.compareTo(b.nombre));
+
+  Stream<List<ElementoRutina>> escucharRutina(String adultoId) =>
+      _watchData(adultoId, 'routine').map((rows) => rows
+          .map((row) => ElementoRutina.fromMap(
+              row['id'] as String, row['data'] as Map<String, dynamic>))
+          .toList()
+        ..sort((a, b) => a.nombre.compareTo(b.nombre)));
+
   Future<void> guardarRutina(String adultoId, ElementoRutina item) async {
+    await _exigirConsentimientoDatosSalud(adultoId);
     if (!await puedeEditarAdulto(adultoId))
       throw StateError('Sin permiso de edición.');
-    await _subcoleccion(adultoId, 'routine').doc(item.id).set(item.toMap());
+    await _putData(adultoId, 'routine', item.id, item.toMap());
     await registrarHistorial(adultoId, 'rutina', 'Se guardó ${item.nombre}');
   }
 
-  /// Elimina una actividad de la rutina del adulto.
   Future<void> eliminarRutina(String adultoId, String id) async {
     if (!await puedeEditarAdulto(adultoId))
       throw StateError('Sin permiso de edición.');
-    await _subcoleccion(adultoId, 'routine').doc(id).delete();
+    await _deleteData(adultoId, 'routine', id);
   }
 
-  /// Lee las citas guardadas para el adulto.
-  Future<List<CitaVelia>> listarCitas(String adultoId) async {
-    final docs = await _subcoleccion(adultoId, 'appointments').get();
-    return docs.docs.map(CitaVelia.fromDocument).toList()
-      ..sort((a, b) => a.fecha.compareTo(b.fecha));
-  }
+  Future<List<CitaVelia>> listarCitas(String adultoId) async =>
+      (await _readData(adultoId, 'appointments'))
+          .map((row) => CitaVelia.fromMap(
+              row['id'] as String, row['data'] as Map<String, dynamic>))
+          .toList()
+        ..sort((a, b) => a.fecha.compareTo(b.fecha));
 
-  /// Escucha cambios en las citas en tiempo real.
   Stream<List<CitaVelia>> escucharCitas(String adultoId) =>
-      _subcoleccion(adultoId, 'appointments').snapshots().map((snapshot) =>
-          snapshot.docs.map(CitaVelia.fromDocument).toList()
-            ..sort((a, b) => a.fecha.compareTo(b.fecha)));
+      _watchData(adultoId, 'appointments').map((rows) => rows
+          .map((row) => CitaVelia.fromMap(
+              row['id'] as String, row['data'] as Map<String, dynamic>))
+          .toList()
+        ..sort((a, b) => a.fecha.compareTo(b.fecha)));
 
-  /// Crea o actualiza una cita del calendario.
   Future<void> guardarCita(String adultoId, CitaVelia cita) async {
+    await _exigirConsentimientoDatosSalud(adultoId);
     if (!await puedeEditarAdulto(adultoId))
       throw StateError('Sin permiso de edición.');
-    await _subcoleccion(adultoId, 'appointments')
-        .doc(cita.id)
-        .set(cita.toMap());
+    await _putData(adultoId, 'appointments', cita.id, cita.toMap());
     await registrarHistorial(adultoId, 'cita', 'Se guardó ${cita.asunto}');
   }
 
-  /// Elimina una cita del calendario.
   Future<void> eliminarCita(String adultoId, String id) async {
     if (!await puedeEditarAdulto(adultoId))
       throw StateError('Sin permiso de edición.');
-    await _subcoleccion(adultoId, 'appointments').doc(id).delete();
+    await _deleteData(adultoId, 'appointments', id);
   }
 
   Future<List<HorarioBienestar>> listarHorariosBienestar(
-      String adultoId) async {
-    final docs = await _subcoleccion(adultoId, 'checkInSchedules').get();
-    return docs.docs.map(HorarioBienestar.fromDocument).toList();
-  }
+          String adultoId) async =>
+      (await _readData(adultoId, 'checkInSchedules'))
+          .map((row) => HorarioBienestar.fromMap(
+              row['id'] as String, row['data'] as Map<String, dynamic>))
+          .toList();
 
   Future<void> guardarHorarioBienestar(
       String adultoId, HorarioBienestar horario) async {
+    await _exigirConsentimientoDatosSalud(adultoId);
     if (!await puedeEditarAdulto(adultoId))
       throw StateError('Sin permiso de edición.');
-    await _subcoleccion(adultoId, 'checkInSchedules')
-        .doc(horario.id)
-        .set(horario.toMap());
+    await _putData(adultoId, 'checkInSchedules', horario.id, horario.toMap());
   }
 
-  /// Guarda el aviso de bienestar y actualiza la racha del adulto.
   Future<Map<String, dynamic>> registrarEstoyBien(
       String adultoId, String horarioId) async {
     if (_cuenta?.rol != 'adult')
       throw StateError('Solo el adulto puede confirmar su bienestar.');
-    final now = DateTime.now();
-    final dateKey =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    final schedules = await listarHorariosBienestar(adultoId);
-    final scheduledToday = schedules
-        .where((h) => h.activo && h.dias.contains(now.weekday))
-        .toList();
-    final checkIn =
-        _subcoleccion(adultoId, 'checkIns').doc('${horarioId}_$dateKey');
-    final history = _subcoleccion(adultoId, 'history').doc();
-    final progress = _subcoleccion(adultoId, 'checkInState').doc('progress');
-    final checkins = _subcoleccion(adultoId, 'checkIns');
-    int streak = 0;
-    bool streakIncreased = false;
-    await _firestore.runTransaction((tx) async {
-      final prior = await tx.get(checkIn);
-      if (prior.exists)
-        throw StateError('Ya avisaste que estás bien en este horario.');
-      final dailyDocs = <String, bool>{};
-      for (final schedule in scheduledToday) {
-        if (schedule.id == horarioId) {
-          dailyDocs[schedule.id] = true;
-        } else {
-          final ref = checkins.doc('${schedule.id}_$dateKey');
-          dailyDocs[schedule.id] = (await tx.get(ref)).exists;
-        }
-      }
-      final allDone =
-          scheduledToday.isNotEmpty && dailyDocs.values.every((v) => v);
-      final existingProgress = await tx.get(progress);
-      final old = existingProgress.data() ?? <String, dynamic>{};
-      streak = (old['streak'] as num?)?.toInt() ?? 0;
-      final lastDate = old['lastCompleteDate'] as String?;
-      if (allDone && lastDate != dateKey) {
-        final yesterday = DateTime(now.year, now.month, now.day)
-            .subtract(const Duration(days: 1));
-        final yesterdayKey =
-            '${yesterday.year}-${yesterday.month.toString().padLeft(2, '0')}-${yesterday.day.toString().padLeft(2, '0')}';
-        streak = lastDate == yesterdayKey ? streak + 1 : 1;
-        streakIncreased = true;
-        tx.set(
-            progress,
-            {
-              'streak': streak,
-              'lastCompleteDate': dateKey,
-              'updatedAt': FieldValue.serverTimestamp()
-            },
-            SetOptions(merge: true));
-      }
-      tx.set(checkIn, {
-        'adultUid': usuarioAuth!.uid,
-        'horarioId': horarioId,
-        'dateKey': dateKey,
-        'createdAt': Timestamp.fromDate(now),
-        'punctual': true,
-      });
-      tx.set(history, {
-        'tipo': 'bienestar',
-        'detalle': 'Confirmación Estoy bien',
-        'fecha': Timestamp.fromDate(now),
-        'createdBy': usuarioAuth!.uid,
-      });
+    await _exigirConsentimientoDatosSalud(adultoId);
+    final result = await _db.rpc('register_velia_checkin', params: {
+      'p_adult_id': adultoId,
+      'p_schedule_id': horarioId,
+      'p_date_key': _dateKey(DateTime.now()),
+      'p_weekday': DateTime.now().weekday,
+      'p_now': DateTime.now().toUtc().toIso8601String(),
     });
-    return {'racha': streak, 'rachaAumento': streakIncreased};
+    return Map<String, dynamic>.from(result as Map);
   }
 
-  /// Devuelve la cantidad actual de días seguidos con aviso a tiempo.
   Future<int> consultarRacha(String adultoId) async {
-    final doc =
-        await _subcoleccion(adultoId, 'checkInState').doc('progress').get();
-    return (doc.data()?['streak'] as num?)?.toInt() ?? 0;
+    final data = await _getData(adultoId, 'checkInState', 'progress');
+    return (data?['streak'] as num?)?.toInt() ?? 0;
   }
 
-  /// Devuelve la frase asignada al adulto para el día actual.
   Future<String> obtenerFraseBonitaDelDia(String adultoId) async {
-    final today = DateTime.now();
-    final dateKey =
-        '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
-    final state = _subcoleccion(adultoId, 'rewards').doc('dailyPhrase');
-    final existing = await state.get();
-    final data = existing.data();
-    if (data?['dateKey'] == dateKey && data?['phrase'] is String) {
-      return data!['phrase'] as String;
-    }
-    final phrases = await _subcoleccion(adultoId, 'phrases').get();
-    if (phrases.docs.isEmpty)
+    final dateKey = _dateKey(DateTime.now());
+    final existing = await _getData(adultoId, 'rewards', 'dailyPhrase');
+    if (existing?['dateKey'] == dateKey && existing?['phrase'] is String)
+      return existing!['phrase'] as String;
+    final phrases = await _readData(adultoId, 'phrases');
+    if (phrases.isEmpty)
       return 'Me alegra que hoy hayas avisado que estás bien.';
-    final used = List<String>.from(data?['usedIds'] ?? const <String>[]);
-    var available = phrases.docs.where((d) => !used.contains(d.id)).toList();
+    final used = List<String>.from(existing?['usedIds'] ?? const <String>[]);
+    var available = phrases.where((row) => !used.contains(row['id'])).toList();
     final nextUsed = available.isEmpty ? <String>[] : used;
-    if (available.isEmpty) available = phrases.docs;
+    if (available.isEmpty) available = phrases;
     final selected = available[Random.secure().nextInt(available.length)];
-    nextUsed.add(selected.id);
-    final phrase = selected.data()['texto'] as String? ??
-        'Gracias por compartir este momento.';
-    await state.set({
+    nextUsed.add(selected['id'] as String);
+    final text =
+        (selected['data'] as Map<String, dynamic>)['texto'] as String? ??
+            'Gracias por compartir este momento.';
+    await _putData(adultoId, 'rewards', 'dailyPhrase', {
       'dateKey': dateKey,
-      'phraseId': selected.id,
-      'phrase': phrase,
-      'usedIds': nextUsed,
-      'updatedAt': FieldValue.serverTimestamp(),
+      'phraseId': selected['id'],
+      'phrase': text,
+      'usedIds': nextUsed
     });
-    return phrase;
+    return text;
   }
 
   Future<void> sincronizarAlertasBienestar(String adultoId) async {
     if (_cuenta?.rol != 'family' && !esAdmin) return;
+    await _exigirConsentimientoDatosSalud(adultoId);
     final now = DateTime.now();
+    final dateKey = _dateKey(now);
     final schedules = await listarHorariosBienestar(adultoId);
-    final dateKey =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     for (final schedule
         in schedules.where((s) => s.activo && s.dias.contains(now.weekday))) {
       final parts = schedule.horaEsperada.split(':');
       final expected = DateTime(now.year, now.month, now.day,
           int.parse(parts[0]), int.parse(parts[1]));
-      final checkIn = await _subcoleccion(adultoId, 'checkIns')
-          .doc('${schedule.id}_$dateKey')
-          .get();
-      if (checkIn.exists) continue;
+      if (await _getData(adultoId, 'checkIns', '${schedule.id}_$dateKey') !=
+          null) continue;
       for (final minutes in [5, 10]) {
         final due = expected.add(Duration(minutes: minutes));
         if (now.isBefore(due)) continue;
         final id = '${schedule.id}_${dateKey}_$minutes';
-        final ref = _subcoleccion(adultoId, 'history').doc('retraso_$id');
-        await ref.set({
+        await _putData(adultoId, 'history', 'retraso_$id', {
           'tipo': minutes == 5 ? 'alerta_media' : 'alerta_grave',
           'detalle': minutes == 5
               ? 'Aviso Estoy bien pendiente desde hace 5 minutos.'
               : 'Aviso Estoy bien pendiente desde hace 10 minutos. Verifica personalmente cómo se encuentra.',
-          'fecha': Timestamp.fromDate(due),
-          'createdBy': usuarioAuth?.uid,
-        }, SetOptions(merge: true));
+          'fecha': due.toUtc().toIso8601String(),
+          'createdBy': usuarioAuth?.id,
+        });
       }
     }
   }
 
-  /// Registra en el historial que se activó la opción de emergencia.
-  Future<void> registrarEventoEmergencia(String adultoId) async {
-    final uid = usuarioAuth?.uid;
-    await _subcoleccion(adultoId, 'history').add({
-      'tipo': 'emergencia',
-      'detalle': 'Se activó el botón de emergencia',
-      'fecha': Timestamp.fromDate(DateTime.now()),
-      'createdBy': uid,
-    });
-  }
+  Future<void> registrarEventoEmergencia(String adultoId) => registrarHistorial(
+      adultoId, 'emergencia', 'Se activó el botón de emergencia');
 
   Future<void> registrarHistorial(
       String adultoId, String tipo, String detalle) async {
-    await _subcoleccion(adultoId, 'history').add({
+    await _exigirConsentimientoDatosSalud(adultoId);
+    await _insertData(adultoId, 'history', _generarId(), {
       'tipo': tipo,
       'detalle': detalle,
-      'fecha': Timestamp.fromDate(DateTime.now()),
-      'createdBy': usuarioAuth?.uid,
+      'fecha': DateTime.now().toUtc().toIso8601String(),
+      'createdBy': usuarioAuth?.id,
     });
   }
 
   Future<List<Map<String, dynamic>>> listarHistorial(String adultoId) async {
-    final docs = await _subcoleccion(adultoId, 'history')
-        .orderBy('fecha', descending: true)
-        .limit(500)
-        .get();
-    return docs.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final rows = await _readData(adultoId, 'history');
+    rows.sort((a, b) => (b['data']['fecha'] as String? ?? '')
+        .compareTo(a['data']['fecha'] as String? ?? ''));
+    return rows
+        .take(500)
+        .map((row) => {'id': row['id'], ...row['data'] as Map<String, dynamic>})
+        .toList();
   }
 
   Stream<List<Map<String, dynamic>>> escucharHistorial(String adultoId) =>
-      _subcoleccion(adultoId, 'history')
-          .orderBy('fecha', descending: true)
-          .limit(500)
-          .snapshots()
-          .map((snapshot) =>
-              snapshot.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+      _watchData(adultoId, 'history').map((rows) {
+        rows.sort((a, b) => ((b['data'] as Map)['fecha'] as String? ?? '')
+            .compareTo(((a['data'] as Map)['fecha'] as String? ?? '')));
+        return rows
+            .take(500)
+            .map((row) =>
+                {'id': row['id'], ...row['data'] as Map<String, dynamic>})
+            .toList();
+      });
 
   Stream<(List<ElementoRutina>, List<CitaVelia>, List<Map<String, dynamic>>)>
       escucharResumen(String adultoId) {
@@ -865,33 +808,32 @@ class ServicioNubeVelia extends ChangeNotifier {
             (List<ElementoRutina>, List<CitaVelia>, List<Map<String, dynamic>>)>
         controller;
     StreamSubscription<List<ElementoRutina>>? routineSub;
-    StreamSubscription<List<CitaVelia>>? appointmentsSub;
+    StreamSubscription<List<CitaVelia>>? appointmentSub;
     StreamSubscription<List<Map<String, dynamic>>>? historySub;
     List<ElementoRutina>? routine;
     List<CitaVelia>? appointments;
     List<Map<String, dynamic>>? history;
     void publish() {
-      if (routine != null && appointments != null && history != null) {
+      if (routine != null && appointments != null && history != null)
         controller.add((routine!, appointments!, history!));
-      }
     }
 
     controller = StreamController(onListen: () {
-      routineSub = escucharRutina(adultoId).listen((value) {
-        routine = value;
+      routineSub = escucharRutina(adultoId).listen((v) {
+        routine = v;
         publish();
       }, onError: controller.addError);
-      appointmentsSub = escucharCitas(adultoId).listen((value) {
-        appointments = value;
+      appointmentSub = escucharCitas(adultoId).listen((v) {
+        appointments = v;
         publish();
       }, onError: controller.addError);
-      historySub = escucharHistorial(adultoId).listen((value) {
-        history = value;
+      historySub = escucharHistorial(adultoId).listen((v) {
+        history = v;
         publish();
       }, onError: controller.addError);
     }, onCancel: () async {
       await routineSub?.cancel();
-      await appointmentsSub?.cancel();
+      await appointmentSub?.cancel();
       await historySub?.cancel();
     });
     return controller.stream;
@@ -902,66 +844,59 @@ class ServicioNubeVelia extends ChangeNotifier {
     late final StreamController<
             (List<HorarioBienestar>, List<ElementoRutina>, List<CitaVelia>)>
         controller;
-    StreamSubscription<List<HorarioBienestar>>? scheduleSub;
+    StreamSubscription<List<Map<String, dynamic>>>? scheduleSub;
     StreamSubscription<List<ElementoRutina>>? routineSub;
-    StreamSubscription<List<CitaVelia>>? appointmentsSub;
+    StreamSubscription<List<CitaVelia>>? appointmentSub;
     List<HorarioBienestar>? schedules;
     List<ElementoRutina>? routine;
     List<CitaVelia>? appointments;
     void publish() {
-      if (schedules != null && routine != null && appointments != null) {
+      if (schedules != null && routine != null && appointments != null)
         controller.add((schedules!, routine!, appointments!));
-      }
     }
 
     controller = StreamController(onListen: () {
-      scheduleSub = _subcoleccion(adultoId, 'checkInSchedules')
-          .snapshots()
-          .map((snapshot) =>
-              snapshot.docs.map(HorarioBienestar.fromDocument).toList())
-          .listen((value) {
-        schedules = value;
+      scheduleSub = _watchData(adultoId, 'checkInSchedules').listen((rows) {
+        schedules = rows
+            .map((r) => HorarioBienestar.fromMap(
+                r['id'] as String, r['data'] as Map<String, dynamic>))
+            .toList();
         publish();
       }, onError: controller.addError);
-      routineSub = escucharRutina(adultoId).listen((value) {
-        routine = value;
+      routineSub = escucharRutina(adultoId).listen((v) {
+        routine = v;
         publish();
       }, onError: controller.addError);
-      appointmentsSub = escucharCitas(adultoId).listen((value) {
-        appointments = value;
+      appointmentSub = escucharCitas(adultoId).listen((v) {
+        appointments = v;
         publish();
       }, onError: controller.addError);
     }, onCancel: () async {
       await scheduleSub?.cancel();
       await routineSub?.cancel();
-      await appointmentsSub?.cancel();
+      await appointmentSub?.cancel();
     });
     return controller.stream;
   }
 
-  /// Guarda el tamaño de texto y el contraste elegidos por el adulto.
   Future<void> guardarAccesibilidad(String adultoId,
       {double? escala, bool? altoContraste}) async {
-    if (!await puedeEditarAdulto(adultoId) && _cuenta?.rol != 'adult') {
+    if (!await puedeEditarAdulto(adultoId) && _cuenta?.rol != 'adult')
       throw StateError('La cuenta invitada solo puede consultar.');
-    }
-    final ref = _subcoleccion(adultoId, 'accessibility').doc('settings');
-    await ref.set({
-      if (escala != null) 'escalaTexto': escala,
-      if (altoContraste != null) 'altoContraste': altoContraste,
-      'updatedAt': FieldValue.serverTimestamp(),
-      'updatedBy': usuarioAuth?.uid,
-    }, SetOptions(merge: true));
+    final data = await _getData(adultoId, 'accessibility', 'settings') ??
+        <String, dynamic>{};
+    if (escala != null) data['escalaTexto'] = escala;
+    if (altoContraste != null) data['altoContraste'] = altoContraste;
+    data['updatedBy'] = usuarioAuth?.id;
+    await _putData(adultoId, 'accessibility', 'settings', data);
     if (escala != null) _escalaTexto = escala;
     if (altoContraste != null) _altoContraste = altoContraste;
     notifyListeners();
   }
 
-  /// Lee las preferencias de accesibilidad guardadas para el adulto.
   Future<Map<String, dynamic>> cargarAccesibilidad(String adultoId) async {
-    final doc =
-        await _subcoleccion(adultoId, 'accessibility').doc('settings').get();
-    final data = doc.data() ?? {'escalaTexto': 1.2, 'altoContraste': true};
+    final data = await _getData(adultoId, 'accessibility', 'settings') ??
+        {'escalaTexto': 1.2, 'altoContraste': true};
     _escalaTexto = (data['escalaTexto'] as num?)?.toDouble() ?? 1.2;
     _altoContraste = data['altoContraste'] as bool? ?? true;
     notifyListeners();
@@ -969,29 +904,28 @@ class ServicioNubeVelia extends ChangeNotifier {
   }
 
   Future<void> _cargarAccesibilidadLocal(String adultoId) async {
-    final doc =
-        await _subcoleccion(adultoId, 'accessibility').doc('settings').get();
-    final data = doc.data() ?? const <String, dynamic>{};
+    final data = await _getData(adultoId, 'accessibility', 'settings') ??
+        const <String, dynamic>{};
     _escalaTexto = (data['escalaTexto'] as num?)?.toDouble() ?? 1.2;
     _altoContraste = data['altoContraste'] as bool? ?? true;
   }
 
-  /// Cierra Firebase y limpia los datos de la sesión actual.
   Future<void> cerrarSesion() async {
-    await _firebaseAuth.signOut();
+    await _db.auth.signOut();
     _cuenta = null;
     _adultoSeleccionado = null;
     notifyListeners();
   }
 
   String _correoInternoAdulto(String pin) => 'adulto.$pin@velia.app';
-
-  String _generarPin() =>
-      List.generate(6, (_) => Random.secure().nextInt(10)).join();
-
+  String _dateKey(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
   String _generarToken() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     final random = Random.secure();
     return List.generate(24, (_) => chars[random.nextInt(chars.length)]).join();
   }
+
+  String _generarId() =>
+      '${DateTime.now().microsecondsSinceEpoch}-${_generarToken().substring(0, 8)}';
 }

@@ -1,33 +1,37 @@
-import 'package:firebase_core/firebase_core.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'dart:async';
-import 'config/firebase_options.dart';
-import 'pantallas/pantalla_configuracion_firebase.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'config/supabase_options.dart';
+import 'pantallas/pantalla_configuracion_supabase.dart';
 import 'pantallas/pantalla_inicio_sesion.dart';
+import 'pantallas/pantalla_nueva_contrasena.dart';
 import 'pantallas/pantalla_principal_nube.dart';
 import 'servicios/servicio_nube_velia.dart';
 import 'tema/colores.dart';
 
-/// Prepara Firebase y abre la aplicación.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   String? error;
-  if (FirebaseOptionsVelia.configured) {
+  if (SupabaseOptionsVelia.configured) {
     try {
-      await Firebase.initializeApp(
-          options: FirebaseOptionsVelia.currentPlatform);
+      await Supabase.initialize(
+        url: SupabaseOptionsVelia.url,
+        publishableKey: SupabaseOptionsVelia.publishableKey,
+      );
       await ServicioNubeVelia.instancia.inicializar();
     } catch (e) {
       error = e.toString();
     }
   }
-  runApp(AplicacionVelia(firebaseError: error));
+  runApp(AplicacionVelia(supabaseError: error));
 }
 
 class AplicacionVelia extends StatelessWidget {
-  const AplicacionVelia({super.key, this.firebaseError});
-  final String? firebaseError;
+  const AplicacionVelia({super.key, this.supabaseError});
+  final String? supabaseError;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -59,14 +63,14 @@ class AplicacionVelia extends StatelessWidget {
             ),
             child: child!,
           ),
-          home: _ArranqueVelia(firebaseError: firebaseError),
+          home: _ArranqueVelia(supabaseError: supabaseError),
         ),
       );
 }
 
 class _ArranqueVelia extends StatefulWidget {
-  const _ArranqueVelia({this.firebaseError});
-  final String? firebaseError;
+  const _ArranqueVelia({this.supabaseError});
+  final String? supabaseError;
   @override
   State<_ArranqueVelia> createState() => _ArranqueVeliaState();
 }
@@ -83,28 +87,36 @@ class _ArranqueVeliaState extends State<_ArranqueVelia> {
 
   @override
   Widget build(BuildContext context) {
-    if (_termino) {
-      if (!FirebaseOptionsVelia.configured)
-        return const PantallaConfiguracionFirebase();
-      if (widget.firebaseError != null)
-        return PantallaConfiguracionFirebase(error: widget.firebaseError);
-      return const _PuertaVelia();
-    }
-    return const Scaffold(
-      body: Center(
+    if (!_termino) {
+      return Scaffold(
+        body: Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-        CircleAvatar(
-            radius: 48,
-            backgroundColor: colorNaranja,
-            child: Icon(Icons.favorite, color: Colors.white, size: 52)),
-        SizedBox(height: 14),
-        Text('Velia',
-            style: TextStyle(
-                fontSize: 36,
-                fontWeight: FontWeight.bold,
-                color: colorNaranja)),
-      ])),
-    );
+            CircleAvatar(
+                radius: 48,
+                backgroundColor: colorNaranja,
+                child: Image.asset(
+                  'assets/velia_icon_foreground.png',
+                  width: 72,
+                  height: 72,
+                  fit: BoxFit.contain,
+                )),
+            const SizedBox(height: 14),
+            Text('Velia',
+                style: TextStyle(
+                    fontSize: 36,
+                    fontWeight: FontWeight.bold,
+                    color: colorNaranja)),
+          ]),
+        ),
+      );
+    }
+    if (!SupabaseOptionsVelia.configured) {
+      return const PantallaConfiguracionSupabase();
+    }
+    if (widget.supabaseError != null) {
+      return PantallaConfiguracionSupabase(error: widget.supabaseError);
+    }
+    return const _PuertaVelia();
   }
 }
 
@@ -115,11 +127,14 @@ class _PuertaVelia extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
         animation: ServicioNubeVelia.instancia,
         builder: (context, _) {
-          final servicio = ServicioNubeVelia.instancia;
-          if (servicio.usuarioAuth == null || servicio.cuenta == null) {
+          final service = ServicioNubeVelia.instancia;
+          if (service.recuperandoContrasena) {
+            return const PantallaNuevaContrasena();
+          }
+          if (service.usuarioAuth == null || service.cuenta == null) {
             return const PantallaInicioSesion();
           }
-          return const PantallaPrincipalFirebase();
+          return const PantallaPrincipalNube();
         },
       );
 }

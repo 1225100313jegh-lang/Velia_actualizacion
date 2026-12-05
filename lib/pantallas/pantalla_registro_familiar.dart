@@ -95,7 +95,7 @@ class _PantallaRegistroFamiliarState extends State<PantallaRegistroFamiliar> {
       context,
       MaterialPageRoute(
         builder: (_) => esInvitado
-            ? const PantallaPrincipalFirebase()
+            ? const PantallaPrincipalNube()
             : const PantallaAgregarAdulto(esRegistroInicial: true),
       ),
       (_) => false,

@@ -1,48 +1,61 @@
 # Velia
 
-Velia es una app Flutter para coordinar el cuidado cotidiano de adultos mayores y su familia. La app usa Firebase Authentication y Cloud Firestore. No usa Cloud Functions ni notificaciones push.
+Velia es una aplicación móvil para Android, desarrollada con Flutter, que ayuda a las personas adultas mayores y a sus familias a organizar el cuidado diario.
 
-## Roles y navegacion
+## Funciones
 
-- Familiar principal: crea su cuenta y configura uno o varios adultos, contactos, horarios, rutina, citas y accesibilidad.
-- Adulto mayor: entra con el PIN que genera Velia. En una pantalla encuentra Estoy bien, rutina, citas y Emergencia.
-- Familiar invitado: canjea un codigo de un solo uso que vence en 24 horas y tiene acceso de consulta.
-- Administrador: consulta adultos agrupados por familiar y archiva o restaura perfiles.
+- **Familia:** administra perfiles, contactos, medicamentos, rutinas, horarios de bienestar, citas y accesibilidad.
+- **Persona adulta mayor:** inicia sesión con un PIN de seis dígitos, consulta su rutina y sus citas, y confirma su bienestar.
+- **Familiares invitados:** consultan un perfil mediante un código de un solo uso que vence en 24 horas.
+- **Administración:** consulta perfiles y puede archivarlos o restaurarlos.
+- **Accesibilidad y emergencias:** ofrece texto ampliable, alto contraste, lectura en voz alta y acceso para llamar al contacto de emergencia.
+- **Avisos:** programa recordatorios locales de rutinas y citas hasta siete días por adelantado. No usa notificaciones push.
 
-El familiar conserva las pestanas Inicio, Horario y Calendario. Perfil y configuracion se abren desde el engrane.
+## Requisitos
 
-## Firebase
+- Flutter con Dart `>=3.0.0 <4.0.0`.
+- Android SDK y un dispositivo o emulador Android.
+- Un proyecto de Supabase con Auth y Postgres.
+- Supabase CLI para desplegar la función de PIN.
+- Google Sign-In requiere configurar su proveedor en Supabase y proporcionar el Client ID web.
 
-El archivo android/app/google-services.json se asocia al paquete Android com.example.velia. Firebase Authentication y Cloud Firestore ya estan conectados al proyecto velia-1a9ea. La base estandar esta en northamerica-south1 (Mexico), y la configuracion Email/Password esta en firebase.json.
+## Instalación y ejecución
 
-1. Ejecuta flutter pub get y flutter run.
-2. Para publicar cambios de reglas: firebase deploy --only firestore:rules.
-3. Para modificar los proveedores de acceso: edita firebase.json y ejecuta firebase deploy --only auth.
+1. Instala las dependencias:
 
-El proyecto esta en el plan Spark, sin metodo de pago asociado. Firebase incluye cuotas gratuitas; si se excede la cuota de un producto, su uso se interrumpe hasta el siguiente ciclo en vez de generar un cobro automatico. Consulta los limites vigentes antes de una demostracion.
+   ```bash
+   flutter pub get
+   ```
 
-## Datos y permisos
+2. Ejecuta [`supabase/schema.sql`](supabase/schema.sql) en el proyecto de Supabase.
+3. Despliega `supabase/functions/provision-adult` y configura `SUPABASE_SERVICE_ROLE_KEY` como secreto del servidor. Esta clave no debe incluirse en la aplicación.
+4. Inicia la app con la URL y la clave publicable de Supabase:
 
-Firestore almacena perfiles, contactos, rutina, citas, horarios de bienestar, historial, accesibilidad, invitaciones, vinculos y las 100 frases del adulto. Firebase Auth conserva la sesion. El familiar principal edita; el adulto registra avisos y emergencias; familiares invitados consultan. Los perfiles archivados se conservan.
+   ```powershell
+   flutter run --dart-define="SUPABASE_URL=https://TU-PROYECTO.supabase.co" --dart-define="SUPABASE_PUBLISHABLE_KEY=TU_CLAVE_PUBLICABLE"
+   ```
 
-Cada adulto tiene un PIN de seis digitos generado automaticamente. El familiar principal puede consultarlo o renovarlo desde Perfil.
+   Para habilitar Google Sign-In en Android, agrega `--dart-define="GOOGLE_WEB_CLIENT_ID=TU_CLIENT_ID_WEB"` al comando.
 
-Los avisos de retraso a los cinco y diez minutos se registran para que la familia los vea al sincronizar. Sin push no llegan a otro telefono mientras Velia esta cerrada.
+5. Para crear un APK de lanzamiento, configura la firma en `android/key.properties` usando `android/key.properties.example` y ejecuta `flutter build apk --release`.
 
-Los recordatorios de rutina y citas son locales para los siguientes siete dias. Velia los actualiza al abrirse o al cambiar datos en ese telefono. Emergencia registra el evento y en Android marca al contacto principal despues del permiso de llamada.
+## Estructura
 
-## Accesibilidad
+```text
+android/                  Plataforma Android
+assets/                   Recursos gráficos
+docs/                     Aviso de privacidad
+lib/config/               Configuración de servicios
+lib/datos/                Frases y datos de ejemplo
+lib/modelos/              Modelos de datos
+lib/pantallas/            Pantallas de la aplicación
+lib/servicios/            Supabase, avisos y lectura en voz alta
+lib/tema/                 Estilos
+lib/utilidades/            Validación y navegación
+lib/widgets/              Componentes reutilizables
+migration/                Migración de datos heredados
+supabase/                 Esquema, cambios y funciones de servidor
+test/                     Pruebas automatizadas
+```
 
-El adulto tiene una vista vertical, texto ampliable, alto contraste ajustable y lectura en voz alta. Se respeta TalkBack. Un toque activa, dos leen y tres detienen la lectura en las acciones y tarjetas principales. El boton Estoy bien se ve gris fuera del periodo que configura la familia.
-
-## Carpetas principales
-
-- lib/servicios/servicio_nube_velia.dart: Authentication, Firestore y sincronizacion.
-- lib/servicios/notificaciones_locales_velia.dart: recordatorios locales.
-- lib/servicios/servicio_lectura_velia.dart: lectura TTS.
-- lib/modelos/modelos_velia.dart: perfiles, contactos, rutina, horarios y citas.
-- lib/pantallas/: acceso, registro, navegacion, ajustes y administracion.
-- lib/config/firebase_options.dart: opciones Firebase Android.
-- firestore.rules: permisos de Firestore.
-
-Las capturas que ya estan en screenshots corresponden a la version anterior y deben actualizarse.
+La app usa Supabase para cuentas y datos. El acceso a información de salud requiere consentimiento. Velia organiza información y recordatorios, pero no ofrece diagnósticos médicos. El [aviso de privacidad](docs/AVISO_PRIVACIDAD_BORRADOR.md) es un borrador pendiente de revisión.

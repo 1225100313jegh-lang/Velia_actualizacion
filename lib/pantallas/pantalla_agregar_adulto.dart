@@ -40,8 +40,11 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
   final _nombre = TextEditingController();
   final _padecimientos = TextEditingController();
   final _alergias = TextEditingController();
+  final _firmanteConsentimiento = TextEditingController();
   late final List<_ContactoBorrador> _contactos;
   DateTime? _nacimiento;
+  bool _consentimientoAceptado = false;
+  String? _calidadFirmante;
   bool _guardando = false;
   String? _error;
 
@@ -53,6 +56,12 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
     _padecimientos.text = perfil?.padecimientos.join(', ') ?? '';
     _alergias.text = perfil?.alergias.join(', ') ?? '';
     _nacimiento = perfil?.fechaNacimiento;
+    final consentimiento = perfil?.consentimientoDatosSalud;
+    _consentimientoAceptado =
+        consentimiento?['version'] == versionConsentimientoDatosSalud &&
+            consentimiento?['aceptado'] == true;
+    _firmanteConsentimiento.text = consentimiento?['firmante'] as String? ?? '';
+    _calidadFirmante = consentimiento?['calidad'] as String?;
     _contactos = perfil == null || perfil.contactos.isEmpty
         ? [_ContactoBorrador()]
         : perfil.contactos.map(_ContactoBorrador.new).toList();
@@ -63,6 +72,7 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
     _nombre.dispose();
     _padecimientos.dispose();
     _alergias.dispose();
+    _firmanteConsentimiento.dispose();
     for (final c in _contactos) {
       c.dispose();
     }
@@ -90,6 +100,13 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
       setState(() => _error = 'Escribe el nombre del adulto mayor.');
       return;
     }
+    if (!_consentimientoAceptado ||
+        _firmanteConsentimiento.text.trim().isEmpty ||
+        _calidadFirmante == null) {
+      setState(() => _error =
+          'Lee el aviso, indica quién otorga el consentimiento y escribe su nombre completo.');
+      return;
+    }
     final contactos = _contactos
         .where((c) =>
             c.nombre.text.trim().isNotEmpty ||
@@ -115,10 +132,19 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
     });
     try {
       final servicio = ServicioNubeVelia.instancia;
+      final consentimiento = <String, dynamic>{
+        'aceptado': true,
+        'version': versionConsentimientoDatosSalud,
+        'firmante': _firmanteConsentimiento.text.trim(),
+        'calidad': _calidadFirmante,
+        'aceptadoPor': servicio.usuarioAuth?.id,
+        'aceptadoEn': DateTime.now().toUtc().toIso8601String(),
+      };
       final existente = widget.perfil;
       final adulto = existente == null
           ? await servicio.crearAdulto(
               nombre: _nombre.text,
+              consentimientoDatosSalud: consentimiento,
               fechaNacimiento: _nacimiento,
               padecimientos: _lista(_padecimientos.text),
               alergias: _lista(_alergias.text),
@@ -134,6 +160,7 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
               estado: existente.estado,
               ownerUid: existente.ownerUid,
               adultUid: existente.adultUid,
+              consentimientoDatosSalud: consentimiento,
             );
       if (existente != null) {
         await servicio.guardarAdulto(adulto);
@@ -149,8 +176,7 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
       if (widget.esRegistroInicial) {
         Navigator.pushAndRemoveUntil(
             context,
-            MaterialPageRoute(
-                builder: (_) => const PantallaPrincipalFirebase()),
+            MaterialPageRoute(builder: (_) => const PantallaPrincipalNube()),
             (_) => false);
       } else {
         Navigator.pop(context, true);
@@ -223,6 +249,59 @@ class _PantallaAgregarAdultoState extends State<PantallaAgregarAdulto> {
                 decoration: const InputDecoration(
                     labelText: 'Nombre del adulto mayor',
                     border: OutlineInputBorder())),
+            const SizedBox(height: 12),
+            Card(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Aviso y consentimiento expreso',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Velia usará los datos de salud del perfil —padecimientos, alergias, medicamentos, rutinas y avisos de bienestar— para organizar el cuidado y mostrar recordatorios a las cuentas familiares vinculadas según sus permisos. Los datos de perfil y registros se guardan en Supabase; los recordatorios se programan en este dispositivo. Velia no ofrece diagnósticos médicos.',
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('¿Quién otorga el consentimiento?'),
+                    RadioListTile<String>(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('La persona titular de los datos'),
+                      value: 'titular',
+                      groupValue: _calidadFirmante,
+                      onChanged: (value) =>
+                          setState(() => _calidadFirmante = value),
+                    ),
+                    RadioListTile<String>(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Su representante autorizado'),
+                      value: 'representante_autorizado',
+                      groupValue: _calidadFirmante,
+                      onChanged: (value) =>
+                          setState(() => _calidadFirmante = value),
+                    ),
+                    TextField(
+                      controller: _firmanteConsentimiento,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                        labelText: 'Nombre completo de quien consiente',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _consentimientoAceptado,
+                      onChanged: (value) => setState(
+                          () => _consentimientoAceptado = value ?? false),
+                      title: const Text(
+                        'Otorgo expresamente este consentimiento y confirmo que puedo hacerlo en calidad de titular o representante autorizado.',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 12),
             Card(
                 child: ListTile(

@@ -1,10 +1,16 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-
 enum TipoRutina { medicamento, actividad }
 
 enum ModoHorario { horasFijas, intervalo }
 
 enum EstadoCita { programada, realizada, cancelada, reprogramada }
+
+const String versionConsentimientoDatosSalud = 'velia-privacidad-v1';
+
+DateTime? _date(Object? value) => switch (value) {
+      DateTime d => d,
+      String s => DateTime.tryParse(s),
+      _ => null,
+    };
 
 class ContactoEmergencia {
   const ContactoEmergencia({
@@ -46,6 +52,7 @@ class PerfilAdulto {
     this.estado = 'active',
     this.ownerUid = '',
     this.adultUid = '',
+    this.consentimientoDatosSalud,
   });
 
   final String id;
@@ -57,41 +64,47 @@ class PerfilAdulto {
   final String estado;
   final String ownerUid;
   final String adultUid;
+  final Map<String, dynamic>? consentimientoDatosSalud;
 
-  factory PerfilAdulto.fromDocument(
-      DocumentSnapshot<Map<String, dynamic>> doc) {
-    final data = doc.data() ?? {};
-    final nacimiento = data['fechaNacimiento'];
-    return PerfilAdulto(
-      id: doc.id,
-      nombre: data['nombre'] as String? ?? '',
-      fechaNacimiento: nacimiento is Timestamp ? nacimiento.toDate() : null,
-      padecimientos: List<String>.from(data['padecimientos'] ?? const []),
-      alergias: List<String>.from(data['alergias'] ?? const []),
-      contactos: (data['contactos'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(ContactoEmergencia.fromMap)
-          .toList(),
-      estado: data['status'] as String? ?? 'active',
-      ownerUid: data['ownerUid'] as String? ?? '',
-      adultUid: data['adultUid'] as String? ?? '',
-    );
-  }
+  bool get tieneConsentimientoDatosSalud =>
+      consentimientoDatosSalud?['aceptado'] == true &&
+      consentimientoDatosSalud?['version'] == versionConsentimientoDatosSalud &&
+      (consentimientoDatosSalud?['firmante'] as String?)?.trim().isNotEmpty ==
+          true;
+
+  factory PerfilAdulto.fromMap(String id, Map<String, dynamic> data) =>
+      PerfilAdulto(
+        id: id,
+        nombre: data['nombre'] as String? ?? '',
+        fechaNacimiento: _date(data['fechaNacimiento']),
+        padecimientos: List<String>.from(data['padecimientos'] ?? const []),
+        alergias: List<String>.from(data['alergias'] ?? const []),
+        contactos: (data['contactos'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((item) =>
+                ContactoEmergencia.fromMap(Map<String, dynamic>.from(item)))
+            .toList(),
+        estado: data['status'] as String? ?? 'active',
+        ownerUid: data['ownerUid'] as String? ?? '',
+        adultUid: data['adultUid'] as String? ?? '',
+        consentimientoDatosSalud: data['consentimientoDatosSalud'] is Map
+            ? Map<String, dynamic>.from(data['consentimientoDatosSalud'] as Map)
+            : null,
+      );
 
   Map<String, dynamic> toMap(
           {required String ownerUid, required String adultUid}) =>
       {
         'nombre': nombre,
-        'fechaNacimiento': fechaNacimiento == null
-            ? null
-            : Timestamp.fromDate(fechaNacimiento!),
+        'fechaNacimiento': fechaNacimiento?.toIso8601String(),
         'padecimientos': padecimientos,
         'alergias': alergias,
         'contactos': contactos.map((c) => c.toMap()).toList(),
         'status': estado,
         'ownerUid': ownerUid,
         'adultUid': adultUid,
-        'updatedAt': FieldValue.serverTimestamp(),
+        if (consentimientoDatosSalud != null)
+          'consentimientoDatosSalud': consentimientoDatosSalud,
       };
 }
 
@@ -126,31 +139,26 @@ class ElementoRutina {
   final bool periodoIndeterminado;
   final bool activo;
 
-  factory ElementoRutina.fromDocument(
-      QueryDocumentSnapshot<Map<String, dynamic>> doc) {
-    final d = doc.data();
-    final inicio = d['fechaInicio'];
-    final fin = d['fechaFin'];
-    return ElementoRutina(
-      id: doc.id,
-      tipo: d['tipo'] == 'medicamento'
-          ? TipoRutina.medicamento
-          : TipoRutina.actividad,
-      nombre: d['nombre'] as String? ?? '',
-      dosis: d['dosis'] as String? ?? '',
-      modo: d['modo'] == 'intervalo'
-          ? ModoHorario.intervalo
-          : ModoHorario.horasFijas,
-      horas: List<String>.from(d['horas'] ?? const []),
-      intervaloHoras: d['intervaloHoras'] as int?,
-      horaInicio: d['horaInicio'] as String?,
-      dias: List<int>.from(d['dias'] ?? const [1, 2, 3, 4, 5, 6, 7]),
-      fechaInicio: inicio is Timestamp ? inicio.toDate() : null,
-      fechaFin: fin is Timestamp ? fin.toDate() : null,
-      periodoIndeterminado: d['periodoIndeterminado'] as bool? ?? false,
-      activo: d['activo'] as bool? ?? true,
-    );
-  }
+  factory ElementoRutina.fromMap(String id, Map<String, dynamic> d) =>
+      ElementoRutina(
+        id: id,
+        tipo: d['tipo'] == 'medicamento'
+            ? TipoRutina.medicamento
+            : TipoRutina.actividad,
+        nombre: d['nombre'] as String? ?? '',
+        dosis: d['dosis'] as String? ?? '',
+        modo: d['modo'] == 'intervalo'
+            ? ModoHorario.intervalo
+            : ModoHorario.horasFijas,
+        horas: List<String>.from(d['horas'] ?? const []),
+        intervaloHoras: (d['intervaloHoras'] as num?)?.toInt(),
+        horaInicio: d['horaInicio'] as String?,
+        dias: List<int>.from(d['dias'] ?? const [1, 2, 3, 4, 5, 6, 7]),
+        fechaInicio: _date(d['fechaInicio']),
+        fechaFin: _date(d['fechaFin']),
+        periodoIndeterminado: d['periodoIndeterminado'] as bool? ?? false,
+        activo: d['activo'] as bool? ?? true,
+      );
 
   Map<String, dynamic> toMap() => {
         'tipo': tipo.name,
@@ -161,12 +169,10 @@ class ElementoRutina {
         'intervaloHoras': intervaloHoras,
         'horaInicio': horaInicio,
         'dias': dias,
-        'fechaInicio':
-            fechaInicio == null ? null : Timestamp.fromDate(fechaInicio!),
-        'fechaFin': fechaFin == null ? null : Timestamp.fromDate(fechaFin!),
+        'fechaInicio': fechaInicio?.toIso8601String(),
+        'fechaFin': fechaFin?.toIso8601String(),
         'periodoIndeterminado': periodoIndeterminado,
         'activo': activo,
-        'updatedAt': FieldValue.serverTimestamp(),
       };
 }
 
@@ -187,18 +193,15 @@ class HorarioBienestar {
   final List<int> dias;
   final bool activo;
 
-  factory HorarioBienestar.fromDocument(
-      QueryDocumentSnapshot<Map<String, dynamic>> doc) {
-    final data = doc.data();
-    return HorarioBienestar(
-      id: doc.id,
-      horaEsperada: data['horaEsperada'] as String? ?? '08:00',
-      inicioActivo: data['inicioActivo'] as String? ?? '07:30',
-      finActivo: data['finActivo'] as String? ?? '08:10',
-      dias: List<int>.from(data['dias'] ?? const [1, 2, 3, 4, 5, 6, 7]),
-      activo: data['activo'] as bool? ?? true,
-    );
-  }
+  factory HorarioBienestar.fromMap(String id, Map<String, dynamic> data) =>
+      HorarioBienestar(
+        id: id,
+        horaEsperada: data['horaEsperada'] as String? ?? '08:00',
+        inicioActivo: data['inicioActivo'] as String? ?? '07:30',
+        finActivo: data['finActivo'] as String? ?? '08:10',
+        dias: List<int>.from(data['dias'] ?? const [1, 2, 3, 4, 5, 6, 7]),
+        activo: data['activo'] as bool? ?? true,
+      );
 
   Map<String, dynamic> toMap() => {
         'horaEsperada': horaEsperada,
@@ -206,7 +209,6 @@ class HorarioBienestar {
         'finActivo': finActivo,
         'dias': dias,
         'activo': activo,
-        'updatedAt': FieldValue.serverTimestamp(),
       };
 }
 
@@ -229,31 +231,25 @@ class CitaVelia {
   final bool recurring;
   final String reglaRecurrencia;
 
-  factory CitaVelia.fromDocument(
-      QueryDocumentSnapshot<Map<String, dynamic>> doc) {
-    final data = doc.data();
-    final timestamp = data['fecha'];
-    return CitaVelia(
-      id: doc.id,
-      asunto: data['asunto'] as String? ?? '',
-      fecha: timestamp is Timestamp ? timestamp.toDate() : DateTime.now(),
-      recordatorioDias: data['recordatorioDias'] as int? ?? 1,
-      estado: EstadoCita.values.firstWhere(
-        (e) => e.name == data['estado'],
-        orElse: () => EstadoCita.programada,
-      ),
-      recurring: data['recurrente'] as bool? ?? false,
-      reglaRecurrencia: data['reglaRecurrencia'] as String? ?? '',
-    );
-  }
+  factory CitaVelia.fromMap(String id, Map<String, dynamic> data) => CitaVelia(
+        id: id,
+        asunto: data['asunto'] as String? ?? '',
+        fecha: _date(data['fecha']) ?? DateTime.now(),
+        recordatorioDias: (data['recordatorioDias'] as num?)?.toInt() ?? 1,
+        estado: EstadoCita.values.firstWhere(
+          (e) => e.name == data['estado'],
+          orElse: () => EstadoCita.programada,
+        ),
+        recurring: data['recurrente'] as bool? ?? false,
+        reglaRecurrencia: data['reglaRecurrencia'] as String? ?? '',
+      );
 
   Map<String, dynamic> toMap() => {
         'asunto': asunto,
-        'fecha': Timestamp.fromDate(fecha),
+        'fecha': fecha.toIso8601String(),
         'recordatorioDias': recordatorioDias,
         'estado': estado.name,
         'recurrente': recurring,
         'reglaRecurrencia': reglaRecurrencia,
-        'updatedAt': FieldValue.serverTimestamp(),
       };
 }

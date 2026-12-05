@@ -33,6 +33,14 @@ migrate_working_dir/
 /build/
 /coverage/
 /secrets/
+/migration/node_modules/
+/migration/firebase-service-account.json
+/migration/legacy-id-map.json
+/migration/.env
+/supabase.local.json
+/android/key.properties
+*.jks
+*.keystore
 
 # Symbolication related
 app.*.symbols

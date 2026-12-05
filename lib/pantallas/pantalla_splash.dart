@@ -36,13 +36,18 @@ class _EstadoPantallaSplash extends State<PantallaSplash> {
             opacity: valor,
             child: Transform.scale(scale: 0.6 + 0.4 * valor, child: hijo),
           ),
-          child: const Column(
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               CircleAvatar(
                 radius: 56,
                 backgroundColor: colorNaranja,
-                child: Icon(Icons.favorite, color: Colors.white, size: 60),
+                child: Image.asset(
+                  'assets/velia_icon_foreground.png',
+                  width: 84,
+                  height: 84,
+                  fit: BoxFit.contain,
+                ),
               ),
               SizedBox(height: 20),
               Text('Velia',

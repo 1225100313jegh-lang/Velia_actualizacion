@@ -1,0 +1,12 @@
+{
+  "name": "velia-firebase-to-supabase-migration",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "migrate": "node migrate.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.57.0",
+    "firebase-admin": "^13.5.0"
+  }
+}

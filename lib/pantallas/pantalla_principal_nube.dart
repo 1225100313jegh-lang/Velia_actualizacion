@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../modelos/modelos_velia.dart';
@@ -13,15 +12,15 @@ import 'pantalla_perfil_nube.dart';
 import 'pantalla_inicio_sesion.dart';
 import 'pantalla_inicio_adulto.dart';
 
-class PantallaPrincipalFirebase extends StatefulWidget {
-  const PantallaPrincipalFirebase({super.key});
+class PantallaPrincipalNube extends StatefulWidget {
+  const PantallaPrincipalNube({super.key});
 
   @override
-  State<PantallaPrincipalFirebase> createState() =>
-      _PantallaPrincipalFirebaseState();
+  State<PantallaPrincipalNube> createState() =>
+      _PantallaPrincipalNubeState();
 }
 
-class _PantallaPrincipalFirebaseState extends State<PantallaPrincipalFirebase> {
+class _PantallaPrincipalNubeState extends State<PantallaPrincipalNube> {
   final _servicio = ServicioNubeVelia.instancia;
   late Future<List<PerfilAdulto>> _adultos;
 
@@ -343,7 +342,7 @@ class _InicioFamiliarNubeState extends State<_InicioFamiliarNube> {
   static String _momento(dynamic fecha) {
     DateTime? dt;
     if (fecha is DateTime) dt = fecha;
-    if (fecha is Timestamp) dt = fecha.toDate();
+    if (fecha is String) dt = DateTime.tryParse(fecha);
     if (dt == null) return 'Fecha pendiente de sincronización';
     return '${dt.day}/${dt.month}/${dt.year} · ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
   }
