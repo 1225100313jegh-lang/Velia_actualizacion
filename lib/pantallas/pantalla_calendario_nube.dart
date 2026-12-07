@@ -35,9 +35,25 @@ class _PantallaCalendarioNubeState extends State<PantallaCalendarioNube> {
     final nueva = await showDialog<CitaVelia>(
         context: context, builder: (_) => _DialogoCita(cita: cita));
     if (nueva == null) return;
-    await ServicioNubeVelia.instancia.guardarCita(widget.adulto.id, nueva);
-    await NotificacionesLocalesVelia.instancia.sincronizar(widget.adulto);
-    if (mounted) setState(_cargar);
+    try {
+      await ServicioNubeVelia.instancia.guardarCita(widget.adulto.id, nueva);
+      if (!mounted) return;
+      setState(_cargar);
+      try {
+        await NotificacionesLocalesVelia.instancia.sincronizar(widget.adulto);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text(
+                  'La cita se guardó, pero no se actualizaron sus avisos locales.')));
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('No se pudo guardar la cita: $error')));
+      }
+    }
   }
 
   Future<void> _estado(CitaVelia cita, EstadoCita estado) async {

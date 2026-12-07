@@ -38,10 +38,26 @@ class _PantallaHorarioNubeState extends State<PantallaHorarioNube> {
       builder: (_) => _DialogoRutina(item: item),
     );
     if (resultado == null) return;
-    await ServicioNubeVelia.instancia
-        .guardarRutina(widget.adulto.id, resultado);
-    await NotificacionesLocalesVelia.instancia.sincronizar(widget.adulto);
-    if (mounted) setState(_cargar);
+    try {
+      await ServicioNubeVelia.instancia
+          .guardarRutina(widget.adulto.id, resultado);
+      if (!mounted) return;
+      setState(_cargar);
+      try {
+        await NotificacionesLocalesVelia.instancia.sincronizar(widget.adulto);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text(
+                  'La rutina se guardó, pero no se actualizaron sus avisos locales.')));
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('No se pudo guardar la rutina: $error')));
+      }
+    }
   }
 
   Future<void> _eliminar(ElementoRutina item) async {
@@ -75,6 +91,32 @@ class _PantallaHorarioNubeState extends State<PantallaHorarioNube> {
     return item.horas.isEmpty ? 'Horario pendiente' : item.horas.join(' · ');
   }
 
+  String _detalle(ElementoRutina item) {
+    const nombresDias = {
+      1: 'lunes',
+      2: 'martes',
+      3: 'miércoles',
+      4: 'jueves',
+      5: 'viernes',
+      6: 'sábado',
+      7: 'domingo',
+    };
+    String fecha(DateTime value) => '${value.day}/${value.month}/${value.year}';
+
+    return [
+      if (item.tipo == TipoRutina.medicamento && item.dosis.isNotEmpty)
+        item.dosis,
+      _horario(item),
+      'Días: ${item.dias.map((dia) => nombresDias[dia] ?? 'día $dia').join(', ')}',
+      if (!item.activo)
+        'Inactivo'
+      else if (item.periodoIndeterminado)
+        'Sin fecha de fin'
+      else if (item.fechaInicio != null || item.fechaFin != null)
+        'Periodo: ${item.fechaInicio == null ? 'sin inicio' : fecha(item.fechaInicio!)} – ${item.fechaFin == null ? 'sin fin' : fecha(item.fechaFin!)}',
+    ].join('\n');
+  }
+
   @override
   Widget build(BuildContext context) => StreamBuilder<List<ElementoRutina>>(
         stream: _stream,
@@ -85,30 +127,17 @@ class _PantallaHorarioNubeState extends State<PantallaHorarioNube> {
             return Center(
                 child: Text('No se pudo cargar el horario: ${snapshot.error}'));
           final items = snapshot.data ?? const <ElementoRutina>[];
-          final today = DateTime.now();
-          final dia = today.weekday;
-          final hoy = items
-              .where((item) =>
-                  item.activo &&
-                  item.dias.contains(dia) &&
-                  (item.periodoIndeterminado ||
-                      item.fechaFin == null ||
-                      !item.fechaFin!.isBefore(
-                          DateTime(today.year, today.month, today.day))) &&
-                  (item.fechaInicio == null ||
-                      !item.fechaInicio!.isAfter(
-                          DateTime(today.year, today.month, today.day))))
-              .toList();
-          hoy.sort((a, b) => _orden(a).compareTo(_orden(b)));
+          final programaciones = [...items]
+            ..sort((a, b) => _orden(a).compareTo(_orden(b)));
           return ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
               children: [
-                const Text('Rutina diaria',
+                const Text('Horario de rutina',
                     style:
                         TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 5),
                 const Text(
-                    'Medicamentos y actividades, ordenados por horario.'),
+                    'Todos los medicamentos y actividades guardados, ordenados por horario.'),
                 const SizedBox(height: 14),
                 if (items.isEmpty)
                   const Card(
@@ -117,11 +146,7 @@ class _PantallaHorarioNubeState extends State<PantallaHorarioNube> {
                           title: Text('Aún no hay una rutina'),
                           subtitle: Text(
                               'El familiar puede agregar medicamentos o actividades.'))),
-                if (items.isNotEmpty && hoy.isEmpty)
-                  const Card(
-                      child: ListTile(
-                          title: Text('Hoy no hay elementos programados.'))),
-                ...hoy.map((item) => Card(
+                ...programaciones.map((item) => Card(
                       margin: const EdgeInsets.only(bottom: 9),
                       child: ListTile(
                         minVerticalPadding: 14,
@@ -140,10 +165,9 @@ class _PantallaHorarioNubeState extends State<PantallaHorarioNube> {
                         title: Text(item.nombre,
                             style: const TextStyle(
                                 fontSize: 18, fontWeight: FontWeight.bold)),
-                        subtitle: Text(
-                            '${item.tipo == TipoRutina.medicamento && item.dosis.isNotEmpty ? '${item.dosis}\n' : ''}${_horario(item)}',
+                        subtitle: Text(_detalle(item),
                             style: const TextStyle(fontSize: 16)),
-                        isThreeLine: item.tipo == TipoRutina.medicamento,
+                        isThreeLine: true,
                         trailing: widget.puedeEditar
                             ? PopupMenuButton<String>(
                                 onSelected: (v) => v == 'edit'

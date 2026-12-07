@@ -636,11 +636,14 @@ class ServicioNubeVelia extends ChangeNotifier {
         ..sort((a, b) => a.nombre.compareTo(b.nombre)));
 
   Future<void> guardarRutina(String adultoId, ElementoRutina item) async {
-    await _exigirConsentimientoDatosSalud(adultoId);
     if (!await puedeEditarAdulto(adultoId))
       throw StateError('Sin permiso de edición.');
     await _putData(adultoId, 'routine', item.id, item.toMap());
-    await registrarHistorial(adultoId, 'rutina', 'Se guardó ${item.nombre}');
+    try {
+      await registrarHistorial(adultoId, 'rutina', 'Se guardó ${item.nombre}');
+    } catch (error) {
+      debugPrint('Rutina guardada; no se pudo registrar el historial: $error');
+    }
   }
 
   Future<void> eliminarRutina(String adultoId, String id) async {
@@ -664,11 +667,14 @@ class ServicioNubeVelia extends ChangeNotifier {
         ..sort((a, b) => a.fecha.compareTo(b.fecha)));
 
   Future<void> guardarCita(String adultoId, CitaVelia cita) async {
-    await _exigirConsentimientoDatosSalud(adultoId);
     if (!await puedeEditarAdulto(adultoId))
       throw StateError('Sin permiso de edición.');
     await _putData(adultoId, 'appointments', cita.id, cita.toMap());
-    await registrarHistorial(adultoId, 'cita', 'Se guardó ${cita.asunto}');
+    try {
+      await registrarHistorial(adultoId, 'cita', 'Se guardó ${cita.asunto}');
+    } catch (error) {
+      debugPrint('Cita guardada; no se pudo registrar el historial: $error');
+    }
   }
 
   Future<void> eliminarCita(String adultoId, String id) async {
@@ -772,7 +778,6 @@ class ServicioNubeVelia extends ChangeNotifier {
 
   Future<void> registrarHistorial(
       String adultoId, String tipo, String detalle) async {
-    await _exigirConsentimientoDatosSalud(adultoId);
     await _insertData(adultoId, 'history', _generarId(), {
       'tipo': tipo,
       'detalle': detalle,
